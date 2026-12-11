@@ -2,7 +2,7 @@
 
 FROM node:26-alpine AS frontend
 WORKDIR /src
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 # The `syntax` directive at the top of the file is BuildKit's frontend, which is what the
 # cache mounts below need: they keep npm's downloads and the Go build cache on the builder
 # between builds instead of inside a layer that is thrown away. A changed .go file then costs
@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY scripts/build.mjs scripts/ui.jsx scripts/tailwind-compat.js scripts/math.js scripts/
 RUN npm run build
 
-FROM golang:1.26-alpine AS backend
+FROM golang:1.27-alpine AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -36,7 +36,7 @@ RUN cp -a "$(rustc --print sysroot)" /opt/rust
 # backends. It runs them with only the apps directory mounted (compose.yaml), never the
 # artifacts. gcc and musl-dev are Rust's linker and the C library it links into each
 # binary; they also compile the C inside crates such as rusqlite's bundled SQLite.
-FROM golang:1.26-alpine AS runner
+FROM golang:1.27-alpine AS runner
 RUN apk add --no-cache gcc musl-dev \
     && addgroup -g 10001 app && adduser -D -u 10001 -G app app && mkdir /apps && chown app:app /apps
 COPY --from=rust /opt/rust /usr/local/rust
@@ -50,7 +50,7 @@ ENTRYPOINT ["shartifacts", "-runner"]
 
 # shartifacts itself (the default target). Configure it with SHARTIFACTS_* environment
 # variables or flags after the image name; docs/configuration.md lists them.
-FROM alpine:3.23
+FROM alpine:3.25
 RUN addgroup -g 10001 app && adduser -D -u 10001 -G app app && mkdir /data && chown app:app /data
 COPY --from=backend /shartifacts /usr/local/bin/shartifacts
 ENV SHARTIFACTS_DATA=/data

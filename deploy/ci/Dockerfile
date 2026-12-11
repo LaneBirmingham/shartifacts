@@ -17,7 +17,7 @@
 FROM rust:1.100-alpine3.24 AS rust
 RUN cp -a "$(rustc --print sysroot)" /opt/rust
 
-FROM golang:1.26-alpine
+FROM golang:1.27-alpine
 COPY --from=rust /opt/rust /usr/local/rust
 
 RUN apk add --no-cache \
