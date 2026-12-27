@@ -11,6 +11,7 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="stylesheet" href="/design-system.css" />
     <link rel="stylesheet" href="/hub.css" />
+    <link rel="stylesheet" href="/menu.css" />
     <link rel="stylesheet" href="/connect.css" />
     <link rel="stylesheet" href="/mode-switch.css" />
     <link rel="stylesheet" href="/qr.css" />
@@ -21,6 +22,7 @@
     <script src="/icons.js" defer></script>
     <script src="/connect.js" defer></script>
     <script src="/qr.js" defer></script>
+    <script src="/library.js" defer></script>
     <script src="/hub.js" defer></script>
   </head>
   <body>
@@ -37,47 +39,37 @@
         <a href="/artifacts"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg><span class="label">Artifacts</span></a
         ><a href="/" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span class="label">Apps</span></a>
       </nav>
-      <nav class="tabs" id="tabs" role="tablist" aria-label="Open apps">
+      <!-- Shown while an app is open; until then the switch says where you are. -->
+      <nav class="tabs" id="tabs" role="tablist" aria-label="Open apps" hidden>
         <button class="tab home-tab" role="tab" id="tab-home" aria-controls="home" aria-selected="true" data-tab="home">
-          <span class="tab-icon" aria-hidden="true">⌂</span><span class="tab-name visually-hidden">Apps</span>
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5 10 4l6.5 5.5M5.5 8.5V16h9V8.5"/></svg><span class="tab-name visually-hidden">Apps</span>
         </button>
       </nav>
-      <div class="hub-actions">
-        <button id="connect" class="quiet" type="button" data-connect>Connect an agent</button
-        ><button class="icon-button" type="button" data-signin aria-label="Sign-in and agent tokens"></button
-        ><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"></button>
+      <div class="menu-wrap">
+        <button id="hub-more" class="icon-button" type="button" aria-expanded="false" aria-controls="hub-menu" aria-haspopup="true" aria-label="More" title="New app, build guide, ports, agents and theme"
+          ><svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="currentColor"><circle cx="4.5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15.5" cy="10" r="1.6"/></svg></button>
+        <div id="hub-menu" class="menu" hidden>
+          <button id="new-app" type="button">New app</button
+          ><button id="show-guide" type="button">How apps are built</button
+          ><button id="show-server" type="button">Ports and runtime</button>
+          <hr />
+          <button id="connect" type="button" data-connect>Connect an agent</button
+          ><button type="button" data-signin>Sign-in</button>
+          <div class="palette-picker" role="group" aria-label="Theme">
+            <span>Theme</span
+            ><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"></button>
+            <div data-palette-picker></div>
+          </div>
+        </div>
       </div>
     </header>
 
     <main id="panels" class="panels">
       <section id="home" class="panel home" role="tabpanel" aria-labelledby="tab-home">
         <div class="home-inner">
-          <div class="hero">
-            <div>
-              <div class="eyebrow">FULL-STACK MICRO FRONTENDS</div>
-              <h1>Apps that <em>run.</em></h1>
-              <p class="lede">
-                A React front, a Go or Rust back, data that stays. Each app opens in its own tab,
-                every deploy is a version you can roll back, and a link can share it with
-                anyone.
-              </p>
-              <div class="hero-actions">
-                <button id="new-app" class="primary" type="button">＋ New app</button
-                ><button id="show-guide" class="quiet" type="button">How apps are built</button
-                ><button class="quiet hero-connect" type="button" data-connect>Connect your agent</button>
-              </div>
-            </div>
-            <dl class="runtime" id="runtime" aria-label="Runtime">
-              <div><dt>Backends</dt><dd id="rt-backends">…</dd></div>
-              <div><dt>Sandbox</dt><dd id="rt-sandbox">…</dd></div>
-              <div><dt>Public links</dt><dd id="rt-share">…</dd></div>
-            </dl>
-          </div>
-          <div class="section-heading">
-            <h2>Your apps</h2>
-            <span id="app-count" class="count"></span>
-          </div>
+          <h1>Apps</h1>
           <p id="load-error" class="load-error" role="status" hidden></p>
+          <p id="runtime-error" class="load-error" role="status" hidden></p>
           <div id="app-grid" class="app-grid"></div>
           <div id="empty" class="empty" hidden>
             <p class="empty-title">No apps yet.</p>
@@ -91,19 +83,11 @@
               ><button id="empty-template" class="quiet" type="button">Deploy the notes template</button>
             </div>
           </div>
-          <div class="section-heading ports-heading">
-            <h2>Ports in use</h2>
-            <span id="port-count" class="count"></span>
-          </div>
-          <p class="section-lede">
-            Which ports services use on each machine of your network, so an agent deploying something new picks
-            a free one. Agents claim and release them with the <code>ports</code> tool; app backends need none.
-          </p>
-          <div id="port-hosts" class="port-hosts"></div>
-          <p id="ports-empty" class="fineprint" hidden>
-            Nothing claimed yet. Ask your agent to record what already runs, such as
-            <em>“register the ports my Docker containers publish in shartifacts”</em>.
-          </p>
+          <!-- Apps nobody has pinned, shared, opened or changed lately (hub.js, inUse). -->
+          <details id="quiet-apps" class="quiet-apps" hidden>
+            <summary><svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5 13.5 10 8 15.5"/></svg>Demos and experiments <span id="quiet-count" class="count"></span></summary>
+            <div id="quiet-grid" class="app-grid"></div>
+          </details>
         </div>
       </section>
     </main>
@@ -117,14 +101,21 @@
             ><span class="pill status" role="status"></span>
           </div>
           <div class="app-tools">
-            <button type="button" class="reload quiet" title="Reload the app" aria-label="Reload">⟳</button
-            ><button type="button" class="quiet focus-app" title="Fill the window with the app">⤢ Focus</button
-            ><button type="button" class="quiet install-app" title="Add this app to your home screen as an app of its own">⤓ Install</button
-            ><a class="button quiet open" target="_blank" rel="noopener" title="Open on its own">Open ↗</a
-            ><button type="button" class="quiet" data-drawer="versions">Versions</button
-            ><button type="button" class="quiet" data-drawer="logs">Logs<span class="badge" hidden></span></button
-            ><button type="button" class="quiet share">Share</button
-            ><button type="button" class="quiet" data-drawer="settings" aria-label="Settings" title="Settings">⚙</button>
+            <button type="button" class="quiet focus-app" title="Fill the window with the app">Focus</button
+            ><button type="button" class="primary share">Share</button>
+            <div class="menu-wrap">
+              <button type="button" class="icon-button app-more" aria-expanded="false" aria-haspopup="true" aria-label="More" title="Versions, logs, settings and more"
+                ><svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="currentColor"><circle cx="4.5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15.5" cy="10" r="1.6"/></svg></button>
+              <div class="menu" hidden>
+                <button type="button" data-drawer="versions">Versions</button
+                ><button type="button" data-drawer="logs">Logs<span class="badge" hidden></span></button
+                ><button type="button" data-drawer="settings">Settings</button>
+                <hr />
+                <button type="button" class="reload">Reload the app</button
+                ><button type="button" class="install-app" title="Add this app to your home screen as an app of its own">Install as an app</button
+                ><a class="button open" target="_blank" rel="noopener">Open on its own</a>
+              </div>
+            </div>
           </div>
         </div>
         <div class="notice" hidden><span></span> <button type="button" class="quiet load-live">Load it</button></div>
@@ -196,6 +187,28 @@
         way: a static or React/TypeScript frontend, and a Go (or prebuilt Rust) backend.
       </p>
       <pre id="guide-text" class="guide"></pre>
+    </dialog>
+
+    <dialog id="server-dialog" class="wide" aria-labelledby="server-title">
+      <div class="dialog-heading">
+        <h2 id="server-title">Ports and runtime</h2><button type="button" data-close aria-label="Close">×</button>
+      </div>
+      <h3>Ports in use <span id="port-count" class="count"></span></h3>
+      <p>
+        Which ports services use on each machine of your network, so an agent deploying something new picks
+        a free one. Agents claim and release them with the <code>ports</code> tool; app backends need none.
+      </p>
+      <div id="port-hosts" class="port-hosts"></div>
+      <p id="ports-empty" class="fineprint" hidden>
+        Nothing claimed yet. Ask your agent to record what already runs, such as
+        <em>“register the ports my Docker containers publish in shartifacts”</em>.
+      </p>
+      <h3>Runtime</h3>
+      <dl class="kv" id="runtime">
+        <dt>Backends</dt><dd id="rt-backends">…</dd>
+        <dt>Sandbox</dt><dd id="rt-sandbox">…</dd>
+        <dt>Public links</dt><dd id="rt-share">…</dd>
+      </dl>
     </dialog>
 
     <dialog id="share-dialog">

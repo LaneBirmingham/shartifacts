@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newApp(t *testing.T, s *Store) App {
@@ -96,6 +97,37 @@ func TestAppLiveVersion(t *testing.T) {
 	}
 	if a, _ = s.SetLive(a.ID, 1); a.Live != 1 {
 		t.Fatalf("rollback: %d", a.Live)
+	}
+}
+
+// The apps page dates a card by its live version, so the date follows a rollback and ignores
+// a rename, and an app with nothing live has none.
+func TestAppDeployedAt(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	a := newApp(t, s)
+	deployed := func() *time.Time { return s.Apps()[0].DeployedAt }
+	if at := deployed(); at != nil {
+		t.Fatalf("nothing is live, but deployed at %v", at)
+	}
+	for v := 1; v <= 2; v++ {
+		if _, err := s.StageDeployment(a.ID, StageInput{BaseVersion: v - 1, Files: map[string][]byte{"index.html": []byte("x")}}); err != nil {
+			t.Fatal(err)
+		}
+		a = ready(t, s, a.ID, v, true)
+		time.Sleep(2 * time.Millisecond)
+	}
+	name := "Renamed"
+	if _, err := s.UpdateApp(a.ID, AppMeta{Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	if at := deployed(); at == nil || !at.Equal(a.Deployments[1].CreatedAt) {
+		t.Fatalf("after a rename: %v, want %v", at, a.Deployments[1].CreatedAt)
+	}
+	if _, err := s.SetLive(a.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if at := deployed(); at == nil || !at.Equal(a.Deployments[0].CreatedAt) {
+		t.Fatalf("after a rollback: %v, want %v", at, a.Deployments[0].CreatedAt)
 	}
 }
 

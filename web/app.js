@@ -5,6 +5,8 @@ const state = {
   items: [],
   archive: null,
   archiveView: false,
+  // Set once the library has been fetched, so an empty one is not announced too early.
+  loaded: false,
   artifact: null,
   version: 0,
   view: "preview",
@@ -197,60 +199,127 @@ function ago(date) {
     minute: "2-digit",
   });
 }
-const icon = {
-  html: "</>",
-  react: "{ }",
-  markdown: "M↓",
-  slides: "▭",
-  svg: "◇",
-  mermaid: "⑂",
-  code: "#_",
-  file: "↓",
-};
 // Pinned artifacts lead; otherwise the server's most-recently-updated order.
 const byPin = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
-function gallery() {
-  const cards = $("#gallery-cards");
-  cards.replaceChildren();
-  // Thumbnails are live artifacts; keep none running while the home page is hidden.
-  if ($("#welcome").hidden) return;
-  $("#gallery").hidden = !state.items.length;
-  for (const a of [...state.items].sort(byPin).slice(0, 12)) {
-    // A live, non-interactive render of the latest version, loaded as it scrolls in.
-    const thumb = document.createElement("div");
-    thumb.className = "gallery-thumb";
-    const frame = document.createElement("iframe");
-    frame.loading = "lazy";
-    frame.tabIndex = -1;
-    frame.setAttribute("aria-hidden", "true");
-    frame.setAttribute("sandbox", $("#preview").getAttribute("sandbox"));
-    frame.referrerPolicy = "no-referrer";
-    frame.dataset.id = a.id;
-    frame.src = `/preview/${a.id}?version=${a.version}`;
-    thumb.append(frame);
-    const card = document.createElement("div");
-    card.className = "gallery-card";
-    const open = document.createElement("button");
-    open.className = "gallery-open";
-    const kind = document.createElement("span");
-    kind.className = "eyebrow";
-    kind.textContent = `${a.kind.toUpperCase()}${a.pinned ? " · PINNED" : ""}`;
-    const title = document.createElement("strong");
-    title.textContent = (artifactIcon(a.icon) ? artifactIcon(a.icon) + " " : "") + a.title;
-    open.append(kind, title);
-    if (a.description) {
-      const p = document.createElement("span");
-      p.className = "gallery-description";
-      p.textContent = a.description;
-      open.append(p);
+// Home and an open artifact share the window. On a narrow screen home is the library alone.
+let homeScroll = 0;
+function reading(on) {
+  document.body.classList.toggle("reading", on);
+  $("#home").hidden = on;
+  $("#artifact").hidden = !on;
+}
+// goHome leaves the open artifact for the library, back where it was scrolled to.
+function goHome({ push = true, focus = true } = {}) {
+  remember();
+  const from = state.artifact?.id;
+  setCommentMode(false);
+  closeComposer();
+  state.artifact = null;
+  state.dirty = false;
+  setEditing(false);
+  setView("preview");
+  panelOpen(null);
+  closeMenus();
+  reading(false);
+  setTabIcon("");
+  if (push) history.pushState({}, "", "/artifacts");
+  list();
+  if (narrowScreen.matches) scrollTo(0, homeScroll);
+  if (focus && from) $(`#library [data-id="${CSS.escape(from)}"]`)?.focus({ preventScroll: true });
+}
+for (const a of document.querySelectorAll("[data-home]"))
+  a.onclick = (e) => {
+    // A click that asks for a new tab or window still gets one.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    if (state.artifact || document.body.classList.contains("reading")) goHome();
+    else {
+      project = "";
+      list();
     }
-    const meta = document.createElement("small");
-    meta.textContent = `v${a.version} · ${ago(a.updated_at)}`;
-    open.append(meta);
-    card.append(thumb, open);
-    card.onclick = () => navigate(a.id);
-    cards.append(card);
+  };
+// The project whose artifacts the list is narrowed to: a key from findProjects, or "".
+let project = "",
+  projects = findProjects([]);
+function pickProject(key) {
+  project = project === key ? "" : key;
+  list();
+}
+let galleried = "";
+function home() {
+  const shown = !$("#home").hidden && !(narrowScreen.matches && state.items.length);
+  $("#empty-home").hidden = !state.loaded || state.items.length > 0;
+  document.body.classList.toggle("library-empty", state.loaded && !state.items.length);
+  // A release's page is only a Download button, so it makes a poor picture of what is new.
+  const latest = shown ? state.items.filter((a) => a.kind !== "file").slice(0, 3) : [];
+  $("#gallery").hidden = !latest.length;
+  // Thumbnails are live pages; rebuild them only when what they show changes, and keep none
+  // running while home is out of sight.
+  const key = JSON.stringify(latest.map((a) => [a.id, a.version, a.title, projects.name(a), longWhen(a.updated_at)]));
+  if (key !== galleried) $("#gallery-cards").replaceChildren(...latest.map(latestCard));
+  galleried = key;
+  const main = shown ? projects.list.slice(0, 8) : [];
+  $("#projects").hidden = !main.length;
+  $("#project-grid").replaceChildren(...main.map(projectCard));
+}
+function latestCard(a) {
+  const thumb = node("div", "gallery-thumb"),
+    frame = document.createElement("iframe");
+  frame.loading = "lazy";
+  frame.tabIndex = -1;
+  frame.setAttribute("aria-hidden", "true");
+  frame.setAttribute("sandbox", $("#preview").getAttribute("sandbox"));
+  frame.referrerPolicy = "no-referrer";
+  frame.dataset.id = a.id;
+  frame.src = `/preview/${a.id}?version=${a.version}`;
+  thumb.append(frame);
+  const open = node("button", "gallery-open"),
+    name = projects.name(a);
+  open.type = "button";
+  open.append(node("strong", "", a.title), node("small", "", (name ? name + ", " : "") + longWhen(a.updated_at)));
+  const card = node("div", "gallery-card");
+  card.append(thumb, open);
+  card.onclick = () => navigate(a.id);
+  return card;
+}
+function projectCard(p) {
+  const card = node("section", "project-card"),
+    head = node("button", "project-head");
+  head.type = "button";
+  head.title = `Show only ${p.name} in the list`;
+  head.setAttribute("aria-pressed", String(project === p.key));
+  head.append(node("strong", "", p.name), node("span", "count", String(p.items.length)));
+  head.onclick = () => pickProject(p.key);
+  card.append(head);
+  for (const { a } of stackBuilds(p.items).slice(0, 4)) {
+    const row = node("button", "project-row");
+    row.type = "button";
+    row.title = a.title;
+    row.append(node("span", "title", shortTitle(a.title, p.name)), node("span", "when", shortWhen(a.updated_at)));
+    row.onclick = () => navigate(a.id);
+    card.append(row);
   }
+  return card;
+}
+function projectChips() {
+  const chips = $("#project-chips"),
+    all = projects.other.items.length ? [...projects.list, projects.other] : projects.list;
+  chips.hidden = !narrowScreen.matches || !projects.list.length || state.archiveView;
+  if (chips.hidden) return chips.replaceChildren();
+  const chip = (key, name, count) => {
+    const b = node("button", "", name);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(project === key));
+    if (count) b.append(node("span", "count", String(count)));
+    b.onclick = () => {
+      project = key;
+      list();
+    };
+    return b;
+  };
+  const at = chips.scrollLeft;
+  chips.replaceChildren(chip("", "All"), ...all.map((p) => chip(p.key, p.name, p.items.length)));
+  chips.scrollLeft = at;
 }
 // Library search: typed words, tag chips and the filter menus together. With none of
 // them the library lists everything; otherwise the server ranks and excerpts matches.
@@ -271,10 +340,7 @@ const byArchived = (a, b) => String(b.archived_at).localeCompare(String(a.archiv
 function archiveOpen(open) {
   state.archiveView = open;
   selected.clear();
-  const b = $("#toggle-archive");
-  b.setAttribute("aria-pressed", String(open));
-  if (open) b.textContent = "← Back to the library";
-  else b.innerHTML = '<span aria-hidden="true">▤</span> Archive';
+  $("#toggle-archive").setAttribute("aria-pressed", String(open));
   return refresh({ force: true });
 }
 // Select mode turns the list into checkboxes for archiving, restoring or deleting many.
@@ -285,7 +351,6 @@ function selectMode(on) {
   selecting = on;
   selected.clear();
   $("#toggle-select").setAttribute("aria-pressed", String(on));
-  $("#toggle-select").textContent = on ? "Done" : "Select";
   list();
 }
 function bulkBar(visible) {
@@ -347,7 +412,7 @@ function tagChips() {
   activeFilters();
 }
 // The filters fold away so the library keeps the room; what is filtering it stays in view as
-// chips that remove themselves, and the Filters button counts them.
+// chips that remove themselves.
 const filterMenus = ["#filter", "#when", "#has"];
 function filtersOpen(open) {
   $("#filters").hidden = !open;
@@ -371,9 +436,9 @@ function activeFilters() {
   for (const t of searchTags) chip(`#${t}`, () => searchTags.delete(t));
   for (const el of filterMenus.map($))
     if (el.value) chip(el.selectedOptions[0].textContent, () => (el.value = ""));
-  const count = $("#filter-count");
-  count.textContent = chips.length;
-  count.hidden = !chips.length;
+  // A narrow screen lights the project's own chip instead (projectChips).
+  if (project && !narrowScreen.matches)
+    chip(project === otherProject ? "Other" : projects.list.find((p) => p.key === project)?.name, () => (project = ""));
   const row = $("#active-filters");
   if (chips.length > 1) {
     const clear = document.createElement("button");
@@ -383,97 +448,140 @@ function activeFilters() {
     clear.onclick = () => {
       searchTags.clear();
       for (const el of filterMenus.map($)) el.value = "";
+      project = "";
       list();
     };
     chips.push(clear);
   }
   row.replaceChildren(...chips);
-  row.hidden = !chips.length || !$("#filters").hidden;
+  row.hidden = !chips.length;
 }
 // Filter the library to one tag, from a tag shown anywhere else.
 function findTag(tag) {
   searchTags.clear();
   searchTags.add(tag);
   $("#search").value = "";
+  project = "";
+  showList();
   list();
-  if (narrowScreen.matches) libraryOpen(true);
 }
-function libraryItem(a, hit) {
-  const b = document.createElement("button");
-  b.className =
-    "library-item" +
-    (a.id === state.artifact?.id ? " active" : "") +
-    (a.pinned ? " pinned" : "") +
-    (selecting ? " selecting" : "");
+// showList brings the library into view from an open artifact: beside it where there is
+// room, and otherwise by going back to it.
+function showList() {
+  if (!document.body.classList.contains("reading")) return;
+  if (narrowScreen.matches) goHome({ focus: false });
+  else libraryShown(true);
+}
+function libraryItem(a, { hit, build } = {}) {
+  const b = node(
+    "button",
+    "library-item" + (a.id === state.artifact?.id ? " active" : "") + (build ? " build" : "") + (selecting ? " selecting" : ""),
+  );
+  b.type = "button";
   b.dataset.id = a.id;
+  if (a.id === state.artifact?.id) b.setAttribute("aria-current", "page");
   if (selecting) b.setAttribute("aria-pressed", String(selected.has(a.id)));
   b.title = a.description ? `${a.title} — ${a.description}` : a.title;
-  const i = document.createElement("span"),
-    emoji = artifactIcon(a.icon);
-  i.className = "type-icon" + (emoji ? " emoji" : "");
-  i.textContent = emoji || icon[a.kind];
-  const t = document.createElement("span");
-  t.className = "library-text";
-  const strong = document.createElement("strong");
+  const t = node("span", "library-text"),
+    strong = document.createElement("strong");
   segments(strong, hit?.title_segments, a.title);
-  const small = document.createElement("small");
-  small.textContent = `${a.pinned && !a.archived_at ? "PINNED · " : ""}${a.kind.toUpperCase()} · v${a.version}`;
-  if (a.archived_at)
-    small.textContent += ` · archived ${new Date(a.archived_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
-  else if (hit) small.textContent += ` · ${ago(a.updated_at)}`;
-  t.append(strong, small);
+  t.append(strong);
   const excerpt = hit?.snippet?.length ? hit.snippet : null;
   if (hit && (excerpt || a.description)) {
-    const p = document.createElement("span");
-    p.className = "library-snippet";
+    const p = node("span", "library-snippet");
     segments(p, excerpt, a.description);
     t.append(p);
   }
-  b.append(i, t);
+  if (!build) b.append(lineIcon(rowKind(a)));
+  b.append(t);
+  if (!a.archived_at && seen.isNew(a)) {
+    const dot = node("span", "new-dot");
+    dot.title = "New since you last opened it here";
+    dot.append(node("span", "visually-hidden", "New"));
+    b.append(dot);
+  }
+  b.append(node("span", "when", a.archived_at ? `Archived ${shortWhen(a.archived_at)}` : shortWhen(a.updated_at)));
   if (selecting) {
-    const box = document.createElement("span");
-    box.className = "select-box";
+    const box = node("span", "select-box");
     box.setAttribute("aria-hidden", "true");
     b.prepend(box);
   }
   b.onclick = (e) => (selecting ? pick(a.id, e.shiftKey) : navigate(a.id));
   return b;
 }
-function showLibrary(entries, { total, suggestion, active }) {
+// Stacks of earlier builds that have been opened out, by the key stackBuilds gives them.
+const openStacks = new Set();
+function buildToggle(key, count) {
+  const b = node("button", "build-toggle"),
+    open = openStacks.has(key);
+  b.type = "button";
+  b.setAttribute("aria-expanded", String(open));
+  b.append(lineIcon("next", 14), plural(count, "earlier build"));
+  b.onclick = () => {
+    open ? openStacks.delete(key) : openStacks.add(key);
+    list();
+    // The list was redrawn, so the button that was pressed is a new one now.
+    [...$("#library").querySelectorAll(".build-toggle")].find((el) => el.dataset.key === key)?.focus({ preventScroll: true });
+  };
+  b.dataset.key = key;
+  return b;
+}
+// byDay is the library at rest: pinned first, then a heading per day, with a release's
+// earlier builds folded under its newest.
+function byDay(items) {
+  const out = [];
+  let last = "";
+  for (const { a, key, earlier } of stackBuilds([...items].sort(byPin))) {
+    const day = a.pinned ? "Pinned" : dayGroup(a.updated_at);
+    if (day !== last) out.push(node("h2", "day", day));
+    last = day;
+    out.push(libraryItem(a));
+    if (!earlier.length) continue;
+    out.push(buildToggle(key, earlier.length));
+    if (openStacks.has(key)) out.push(...earlier.map((b) => libraryItem(b, { build: true })));
+  }
+  return out;
+}
+function showLibrary(rows, { total, suggestion, active }) {
   // A selection is only ever of what is in view, so a bulk action does what it shows.
-  const visible = entries.map(([a]) => a.id);
+  const visible = rows.filter((el) => el.matches(".library-item")).map((el) => el.dataset.id);
   for (const id of selected) if (!visible.includes(id)) selected.delete(id);
-  $("#library").replaceChildren(...entries.map(([a, hit]) => libraryItem(a, hit)));
+  $("#library").replaceChildren(...rows);
   $("#library").classList.toggle("archive-shelf", state.archiveView);
-  $("#library-label").textContent = active ? "RESULTS" : state.archiveView ? "ARCHIVE" : "THE LIBRARY";
-  $("#count").textContent = active ? total : shelf().length;
+  $("#library-heading").hidden = !active && !state.archiveView && !selecting;
+  $("#library-label").textContent = active ? "Results" : state.archiveView ? "Archive" : "Library";
+  $("#count").textContent = active ? total : state.archiveView ? shelf().length : visible.length;
+  $("#end-select").hidden = !selecting;
+  $("#leave-archive").hidden = !state.archiveView || selecting;
   $("#did-you-mean").hidden = !suggestion;
   $("#suggestion").textContent = suggestion || "";
   bulkBar(visible);
-  if (!entries.length) {
+  if (!visible.length && state.loaded) {
     const p = document.createElement("p");
     p.className = "empty-library";
     p.textContent = state.archiveView && !shelf().length
       ? "Nothing archived. Archive what you no longer need and the library stays short; it keeps every version, and agents can tidy up too."
       : !shelf().length
-        ? "An empty shelf. Plenty of possibility."
+        ? "What your agents make is listed here."
         : "Nothing matches. Try fewer words, or filters like tag:finance, kind:react, has:comments or updated:month.";
     $("#library").append(p);
   }
 }
 // Resolves once the library shows the newest results: false when newer ones replaced them.
 function list({ immediate = false } = {}) {
-  // Gallery thumbnails are live pages; rebuild them only when the library changes.
-  const shown = JSON.stringify([state.items, state.artifact?.id]);
-  if (shown !== galleried) gallery();
-  galleried = shown;
+  projects = findProjects(state.items);
+  // The project may have gone with the last of its artifacts.
+  if (project && ![...projects.list, projects.other].some((p) => p.key === project && p.items.length)) project = "";
+  const inProject = (a) => !project || state.archiveView || projects.of(a) === project;
+  home();
+  projectChips();
   listed = listKey();
   tagChips();
   clearTimeout(searchTimer);
   if (!searching()) {
     searchSequence++;
     showLibrary(
-      [...shelf()].sort(state.archiveView ? byArchived : byPin).map((a) => [a]),
+      state.archiveView ? [...shelf()].sort(byArchived).map((a) => libraryItem(a)) : byDay(shelf().filter(inProject)),
       { active: false },
     );
     return Promise.resolve(true);
@@ -490,9 +598,10 @@ function list({ immediate = false } = {}) {
       try {
         const res = await api(`/api/search?${params}`);
         if (sequence !== searchSequence) return resolve(false);
+        const found = res.results.filter(inProject);
         showLibrary(
-          res.results.map((r) => [r, r]),
-          { total: res.total, suggestion: res.suggestion, active: true },
+          found.map((r) => libraryItem(r, { hit: r })),
+          { total: project ? found.length : res.total, suggestion: res.suggestion, active: true },
         );
         resolve(true);
       } catch (e) {
@@ -502,10 +611,10 @@ function list({ immediate = false } = {}) {
     }, immediate ? 0 : 120);
   });
 }
-let listed = "",
-  galleried = "";
+let listed = "";
 function listKey() {
-  return JSON.stringify([state.items, state.archive, state.archiveView, state.artifact?.id]);
+  // The date is here because the day headings change at midnight.
+  return JSON.stringify([state.items, state.archive, state.archiveView, state.artifact?.id, new Date().toDateString()]);
 }
 async function refresh({ force = false } = {}) {
   const items = await api("/api/artifacts");
@@ -518,6 +627,7 @@ async function refresh({ force = false } = {}) {
       : null;
   state.items = items;
   state.archive = archived;
+  state.loaded = true;
   // The poll calls this every few seconds; rebuilding unchanged lists would drop focus.
   if (force || listKey() !== listed) list();
 }
@@ -555,7 +665,8 @@ function leaveImmersive() {
   fullscreenFocus?.focus();
 }
 $("#fullscreen").onclick = async () => {
-  fullscreenFocus = document.activeElement;
+  // The menu it was chosen from has closed, so focus comes back to what opened that.
+  fullscreenFocus = $("#more-toggle");
   document.body.classList.add("immersive");
   $("#exit-fullscreen").hidden = false;
   $("#exit-fullscreen").focus();
@@ -574,24 +685,26 @@ document.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement && document.body.classList.contains("immersive"))
     leaveImmersive();
 });
-function libraryOpen(open) {
-  document.body.classList.toggle("library-open", open);
-  $("#toggle-library").setAttribute("aria-expanded", String(open));
-  $("#library-backdrop").hidden = !open;
-  $(".workspace").inert = open;
-  (open ? $("#close-library") : $("#toggle-library")).focus();
+const narrowScreen = matchMedia("(max-width: 900px)");
+// An open artifact has the window to itself; the library comes back beside it when asked
+// for, and stays until it is put away.
+function libraryShown(on) {
+  document.body.classList.toggle("library-shown", on);
+  const b = $("#toggle-library");
+  b.setAttribute("aria-expanded", String(on));
+  b.title = on ? "Hide the library" : "Show the library";
+  b.setAttribute("aria-label", b.title);
+  try {
+    localStorage.setItem("shartifacts.library", on ? "shown" : "hidden");
+  } catch {}
 }
-$("#toggle-library").onclick = () => libraryOpen(true);
-$("#close-library").onclick = $("#library-backdrop").onclick = () =>
-  libraryOpen(false);
-// An open artifact fills the workspace. What is not used on every visit (its details, its
-// versions and its comments) shares one panel beside it, opened on the tab asked for: ⓘ
-// opens About or Versions, whichever was last, and Comments opens comments.
-let panelTab = "about",
-  infoTab = "about";
+$("#toggle-library").onclick = () => libraryShown(!document.body.classList.contains("library-shown"));
+libraryShown(localStorage.getItem("shartifacts.library") === "shown");
+// What is not used on every visit (its details, its versions and its comments) shares one
+// panel beside the artifact, opened from the More menu on the tab asked for.
+let panelTab = "about";
 function panelOpen(tab) {
   if (tab) panelTab = tab;
-  if (tab && tab !== "comments") infoTab = tab;
   document.body.classList.toggle("panel-open", !!tab);
   $("#info-panel").hidden = !tab;
   for (const t of document.querySelectorAll("[data-panel]")) {
@@ -600,17 +713,15 @@ function panelOpen(tab) {
     t.tabIndex = on ? 0 : -1;
     $("#" + t.getAttribute("aria-controls")).hidden = !on;
   }
-  $("#toggle-details").setAttribute("aria-expanded", String(!!tab && panelTab !== "comments"));
-  $("#comments-link").setAttribute("aria-expanded", String(!!tab && panelTab === "comments"));
 }
 const panelShowing = (...tabs) =>
   !$("#info-panel").hidden && (!tabs.length || tabs.includes(panelTab));
 function toggleDetails() {
-  panelOpen(panelShowing("about", "versions") ? null : infoTab);
+  panelOpen(panelShowing("about") ? null : "about");
 }
-$("#toggle-details").onclick = toggleDetails;
+$("#toggle-details").onclick = () => panelOpen("about");
+$("#versions-link").onclick = () => panelOpen("versions");
 $("#comments-link").onclick = () => {
-  if (panelShowing("comments")) return panelOpen(null);
   panelOpen("comments");
   $("#comment-form textarea").focus();
 };
@@ -624,68 +735,71 @@ $(".panel-tabs").addEventListener("keydown", (e) => {
   next.focus();
 });
 $("#close-panel").onclick = () => {
-  const from = panelTab === "comments" ? $("#comments-link") : $("#toggle-details");
   panelOpen(null);
-  from.focus();
+  $("#more-toggle").focus();
 };
 $("#prop-versions").onclick = () => panelOpen("versions");
-// The Share menu: a link to copy, the full page, the download, and links for people outside.
-function shareMenu(open) {
-  $("#share-menu").hidden = !open;
-  $("#share-toggle").setAttribute("aria-expanded", String(open));
+$("#prop-project").onclick = () => {
+  project = projects.of(state.artifact);
+  showList();
+  list();
+};
+$("#show-changes").onclick = () => {
+  setView("changes");
+  if (narrowScreen.matches) panelOpen(null);
+};
+// The toolbar's two menus: Share, which is what most visits end with, and More.
+const menus = [
+  ["#share-toggle", "#share-menu"],
+  ["#more-toggle", "#more-menu"],
+].map(([button, menu]) => ({ button: $(button), menu: $(menu) }));
+function menuOpen(m, open) {
+  m.menu.hidden = !open;
+  m.button.setAttribute("aria-expanded", String(open));
 }
-$("#share-toggle").onclick = () => shareMenu($("#share-menu").hidden);
-$("#share-menu").addEventListener("click", (e) => {
-  if (e.target.closest("button, a")) shareMenu(false);
-});
+const closeMenus = () => menus.forEach((m) => menuOpen(m, false));
+for (const m of menus) {
+  m.button.onclick = (e) => {
+    const open = m.menu.hidden;
+    closeMenus();
+    menuOpen(m, open);
+    if (open && m.button.id === "share-toggle") publicLink();
+    // Opened from the keyboard, the menu takes the focus.
+    if (open && e.detail === 0) m.menu.querySelector("button, a").focus();
+  };
+  // A switch stays in view to show what it now says.
+  m.menu.addEventListener("click", (e) => {
+    if (e.target.closest("button, a") && !e.target.closest("[role=switch]")) menuOpen(m, false);
+  });
+}
 document.addEventListener("click", (e) => {
-  if (!e.target.closest(".share-wrap")) shareMenu(false);
+  if (!e.target.closest(".menu-wrap")) closeMenus();
 });
-const narrowScreen = matchMedia("(max-width: 900px)");
-// On a narrow screen the toolbar has no room for the version and view switches, so they
-// move to the top of the details panel.
-function placeViewControls() {
-  if (narrowScreen.matches) $("#panel-view-slot").append($("#view-controls"));
-  else $(".topbar-gap").before($("#view-controls"));
+// On a narrow screen the library is the page, so its menu sits at the top with the switch
+// rather than at the foot of a very long list.
+function placeLibraryMenu() {
+  $(narrowScreen.matches ? "#library-head" : "#sidebar").append($("#library-foot"));
 }
-placeViewControls();
+placeLibraryMenu();
 narrowScreen.addEventListener("change", () => {
-  if (!narrowScreen.matches && document.body.classList.contains("library-open"))
-    libraryOpen(false);
-  placeViewControls();
+  placeLibraryMenu();
+  list();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (!$("#comment-popover").hidden) return closeComposer();
     if (commentMode) return setCommentMode(false);
   }
-  if (e.key === "Escape" && !$("#share-menu").hidden) {
-    shareMenu(false);
-    return $("#share-toggle").focus();
+  const menu = menus.find((m) => !m.menu.hidden);
+  if (e.key === "Escape" && menu) {
+    menuOpen(menu, false);
+    return menu.button.focus();
   }
   if (e.key === "Escape") {
-    if (document.body.classList.contains("library-open")) libraryOpen(false);
-    else if (panelShowing() && !document.querySelector("dialog[open]"))
+    if (panelShowing() && !document.querySelector("dialog[open]"))
       $("#close-panel").click();
     if (document.body.classList.contains("immersive") && !document.fullscreenElement)
       leaveImmersive();
-  }
-  if (
-    e.key === "Tab" &&
-    document.body.classList.contains("library-open") &&
-    !document.querySelector("dialog[open]")
-  ) {
-    const controls = [
-      ...$("#sidebar").querySelectorAll("a,button,input,select"),
-    ].filter((el) => el.getClientRects().length);
-    const first = controls[0], last = controls.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
   }
 });
 // Line diff (Myers): a list of [op, line] with op " ", "-" or "+", or null when the
@@ -845,6 +959,8 @@ $("#compare-base").onchange = () => {
 function setView(view) {
   state.view = view;
   $("#panes").dataset.view = view;
+  // The switch between views is only in the way while the page itself is what is showing.
+  $("#view-controls").hidden = view === "preview";
   if (view === "source" || view === "changes") setCommentMode(false);
   renderChanges();
   document.querySelectorAll("[data-view]").forEach((b) => {
@@ -946,19 +1062,22 @@ function render({ keepFrame = false } = {}) {
   const a = state.artifact,
     r = a.revisions[state.version - 1],
     latest = a.revisions.length;
-  $("#welcome").hidden = true;
-  $("#artifact").hidden = false;
-  $("#artifact-name").textContent = r.title;
+  reading(true);
+  $("#artifact-name").textContent = $("#artifact-name").title = r.title;
+  $("#artifact-when").textContent = shortWhen(r.created_at);
+  $("#artifact-when").title = ago(r.created_at);
+  if (state.version === latest) seen.mark(a.id, latest, state.items.map((i) => i.id));
   $("#artifact-description").textContent = a.description || "";
   $("#artifact-description").hidden = !a.description;
   $("#pin").textContent = a.pinned ? "Unpin from library top" : "Pin to top of library";
   renderArchived();
-  $("#type-label").textContent = r.kind.toUpperCase();
-  $("#crumb").textContent = `Workspace / ${r.title}`;
   $("#prop-kind").textContent = kindName[r.kind] || r.kind;
+  $("#prop-project").textContent = projects.name({ ...a, title: a.revisions.at(-1).title }) || "Other";
   $("#saved-at").textContent = ago(a.revisions.at(-1).created_at);
   $("#prop-created").textContent = ago(a.created_at);
   $("#prop-versions").textContent = `${latest} — see history`;
+  $("#versions-link .count").textContent = latest;
+  $("#show-changes").hidden = r.kind === "file" || latest < 2;
   $("#old-version").hidden = state.version === latest;
   $("#old-version-text").textContent =
     `Viewing v${r.version} of ${latest} · ${ago(r.created_at)}${r.note ? ` — “${r.note}”` : ""}`;
@@ -998,6 +1117,8 @@ function render({ keepFrame = false } = {}) {
   $("#download").href = `/api/artifacts/${a.id}/download?version=${r.version}`;
   $("#open-view").href =
     r.version === latest ? `/view/${a.id}` : `/view/${a.id}?version=${r.version}`;
+  $("#edit-by-hand").hidden = isFile || state.version !== latest;
+  $("#view-source").hidden = isFile;
   $("#edit").hidden = $("#edit-details").hidden = state.version !== latest;
   $("#draft-status").textContent = "Saved";
   $("#remote-change").hidden = true;
@@ -1110,11 +1231,12 @@ function renderComments() {
       node("p", "fineprint", comments.length ? "No open comments." : "No comments yet."),
     );
   const open = comments.filter((c) => !c.parent && !c.resolved).length;
-  // "Comments · 2" in words; a narrow toolbar shows the icon and the number.
-  for (const el of document.querySelectorAll("#comments-link .count, #comments-link .sep, #tab-comments .count")) {
-    el.hidden = !open;
-    el.textContent = open ? (el.matches(".sep") ? " · " : open) : "";
-  }
+  $("#comments-link .count").textContent = open;
+  $("#tab-comments .count").textContent = open || "";
+  $("#tab-comments .count").hidden = !open;
+  // Comments are a menu away, so the menu's button says when there are some to read.
+  $("#more-toggle").classList.toggle("has-comments", open > 0);
+  $("#more-toggle").setAttribute("aria-label", open ? `More, ${plural(open, "open comment")}` : "More");
   markUnplaced();
   syncFrame();
 }
@@ -1137,6 +1259,8 @@ function setCommentMode(on) {
   commentMode = !!on && !!state.artifact && state.view !== "source" && state.view !== "changes";
   $("#comment-mode").setAttribute("aria-pressed", String(commentMode));
   $("#comment-hint").hidden = !commentMode;
+  // The panel covers the page it is about on all but a wide screen.
+  if (commentMode && innerWidth < 1280) panelOpen(null);
   syncFrame();
 }
 // A short name for what a comment points at, from its opening tag: h2, button.primary, #total.
@@ -1391,6 +1515,7 @@ async function load(id) {
     const a = await api(`/api/artifacts/${encodeURIComponent(id)}`);
     if (state.artifact?.id !== a.id) {
       panelOpen(null);
+      setView("preview");
       setCommentMode(false);
       closeComposer();
       comments = [];
@@ -1441,17 +1566,17 @@ async function load(id) {
   } catch (e) {
     toast(e.message);
     if (!state.artifact) {
-      $("#welcome").hidden = false;
-      $("#artifact").hidden = true;
+      reading(false);
       list();
     }
   }
 }
 async function navigate(id) {
   remember();
-  if (document.body.classList.contains("library-open")) libraryOpen(false);
+  if (!document.body.classList.contains("reading")) homeScroll = scrollY;
   history.pushState({}, "", `/a/${id}`);
   await load(id);
+  if (narrowScreen.matches && state.artifact?.id === id) scrollTo(0, 0);
 }
 function changed() {
   clearTimeout(previewTimer);
@@ -1568,7 +1693,7 @@ $("#toggle-sidebar-menu").onclick = (e) =>
   sidebarMenuOpen($("#sidebar-menu").hidden, { focus: e.detail === 0 });
 $("#sidebar-menu").addEventListener("click", (e) => {
   // A theme choice keeps the menu open, so the next one can be tried in place.
-  if (e.target.closest("a,button") && !e.target.closest("[data-palette-choice]")) sidebarMenuOpen(false);
+  if (e.target.closest("a,button") && !e.target.closest(".palette-picker")) sidebarMenuOpen(false);
 });
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#sidebar-menu, #toggle-sidebar-menu")) sidebarMenuOpen(false);
@@ -1577,7 +1702,7 @@ $("#sidebar").addEventListener("keydown", (e) => {
   if (e.key === "Escape" && selecting && $("#sidebar-menu").hidden && !e.target.closest("#search")) {
     e.stopPropagation();
     selectMode(false);
-    $("#toggle-select").focus();
+    $("#search").focus();
     return;
   }
   if (e.key !== "Escape" || $("#sidebar-menu").hidden) return;
@@ -1615,12 +1740,10 @@ $("#library").addEventListener("keydown", (e) => {
   if (e.key === "ArrowUp" && at === 0) $("#search").focus();
   else items[Math.min(items.length - 1, Math.max(0, at + (e.key === "ArrowDown" ? 1 : -1)))].focus();
 });
-// On a phone the view switch is in the details panel, which closes to show the view picked.
 document.querySelectorAll("button[data-view]").forEach(
   (b) =>
     (b.onclick = () => {
       setView(b.dataset.view);
-      if (b.closest("#info-panel")) panelOpen(null);
     }),
 );
 // Editing starts from the Source pane (or E); the title, description and tags are edited
@@ -1635,7 +1758,8 @@ function startEditing(focus) {
   setView(isFile ? "preview" : "split");
   $(focus).focus();
 }
-$("#edit").onclick = () => startEditing("#source");
+$("#edit").onclick = $("#edit-by-hand").onclick = () => startEditing("#source");
+$("#view-source").onclick = () => setView("source");
 $("#edit-details").onclick = () => {
   panelOpen(null);
   startEditing("#edit-title");
@@ -1783,6 +1907,53 @@ $("#share-out").onclick = async () => {
     toast(e.message);
   }
 };
+// The Share menu's switch: one public link that follows new versions, or none at all. What
+// it cannot say (a link to one version, a QR code) is in the dialog.
+let publicShares = [];
+async function publicLink() {
+  const id = state.artifact.id,
+    b = $("#share-public"),
+    say = (text, on) => {
+      $("#share-public-state").textContent = text;
+      b.setAttribute("aria-checked", String(on));
+    };
+  try {
+    const [{ share_origin }, { shares }] = await Promise.all([api("/api/config"), api(`/api/artifacts/${id}/shares`)]);
+    if (state.artifact?.id !== id) return;
+    publicShares = shares;
+    b.dataset.off = share_origin ? "" : "true";
+    if (!share_origin) say("Not set up on this server", false);
+    else if (shares.length) say("On. Anyone with it can view.", true);
+    else say("Off", false);
+  } catch (e) {
+    say("Could not check", false);
+  }
+}
+$("#share-public").onclick = async () => {
+  const b = $("#share-public"),
+    id = state.artifact.id;
+  // Sharing outside the network is the operator's to turn on; the dialog says how.
+  if (b.dataset.off) {
+    closeMenus();
+    return $("#share-out").click();
+  }
+  b.disabled = true;
+  try {
+    if (b.getAttribute("aria-checked") === "true") {
+      if (!confirm(`Turn off ${publicShares.length === 1 ? "the public link" : `all ${publicShares.length} public links`}? Anyone using ${publicShares.length === 1 ? "it" : "them"} loses access at once.`)) return;
+      for (const sh of publicShares) await api(`/api/shares/${sh.token}`, { method: "DELETE" });
+      toast("Public link turned off");
+    } else {
+      const sh = await api(`/api/artifacts/${id}/shares`, { method: "POST", body: JSON.stringify({ version: 0 }) });
+      await copy(sh.url);
+    }
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    b.disabled = false;
+    if (state.artifact) publicLink();
+  }
+};
 $("#share-latest").onclick = () => createShare(0);
 $("#share-this").onclick = () => createShare(state.version);
 $("#pin").onclick = async () => {
@@ -1799,21 +1970,12 @@ $("#pin").onclick = async () => {
     toast(e.message);
   }
 };
-// closeArtifact returns to the home page once the open artifact is deleted.
+// closeArtifact returns home once the open artifact is deleted.
 function closeArtifact() {
-  try {
-    localStorage.removeItem(draftKey(state.artifact.id));
-  } catch {}
-  state.artifact = null;
+  // Dropped first, so going home does not remember a draft of what is gone.
   state.dirty = false;
-  setEditing(false);
-  history.pushState({}, "", "/artifacts");
-  $("#artifact").hidden = true;
-  $("#welcome").hidden = false;
-  panelOpen(null);
-  shareMenu(false);
-  $("#crumb").textContent = "Workspace / Your artifacts";
-  setTabIcon("");
+  clearDraft();
+  goHome({ focus: false });
 }
 $("#delete").onclick = async () => {
   if (
@@ -1835,13 +1997,13 @@ $("#delete").onclick = async () => {
   }
 };
 $("#delete-archived").onclick = $("#delete").onclick;
-// An archived artifact still opens, with a notice saying so; the details panel archives
-// or restores it.
+// An archived artifact still opens, with a notice saying so; the More menu archives or
+// restores it.
 function renderArchived() {
   const at = state.artifact?.archived_at;
   $("#archived-notice").hidden = !at;
   if (at) $("#archived-at").textContent = `Archived ${ago(at)}.`;
-  $("#archive").textContent = at ? "Restore to library" : "Archive artifact";
+  $("#archive").textContent = at ? "Restore to library" : "Archive";
 }
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 // archive archives, restores or permanently deletes artifacts (delete takes only archived
@@ -1873,7 +2035,8 @@ $("#archive").onclick = async () => {
 };
 $("#unarchive").onclick = () => archive("restore", [state.artifact.id]).catch((e) => toast(e.message));
 $("#toggle-select").onclick = () => selectMode(!selecting);
-$("#toggle-archive").onclick = () => archiveOpen(!state.archiveView).catch((e) => toast(e.message));
+$("#end-select").onclick = () => selectMode(false);
+$("#toggle-archive").onclick = $("#leave-archive").onclick = () => archiveOpen(!state.archiveView).catch((e) => toast(e.message));
 $("#bulk-all").onclick = () => {
   const ids = [...$("#library").querySelectorAll(".library-item")].map((b) => b.dataset.id);
   const all = ids.length && ids.every((id) => selected.has(id));
@@ -2214,28 +2377,19 @@ window.addEventListener("keydown", (e) => {
     !document.querySelector("dialog[open]")
   ) {
     e.preventDefault();
-    if (narrowScreen.matches) libraryOpen(true);
+    showList();
     $("#search").focus();
     $("#search").select();
   }
 });
 window.addEventListener("beforeunload", remember);
 window.addEventListener("popstate", () => {
-  remember();
   const id = location.pathname.split("/")[2];
-  if (id) load(id);
-  else {
-    setCommentMode(false);
-    closeComposer();
-    state.artifact = null;
-    state.dirty = false;
-    setEditing(false);
-    panelOpen(null);
-    $("#artifact").hidden = true;
-    $("#welcome").hidden = false;
-    $("#crumb").textContent = "Workspace / Your artifacts";
-    setTabIcon("");
-    list();
+  if (id) {
+    remember();
+    load(id);
+  } else {
+    goHome({ push: false });
   }
 });
 setInterval(async () => {
@@ -2270,9 +2424,11 @@ setInterval(async () => {
   }
 }, 3000);
 (async () => {
+  const id = location.pathname.split("/")[2];
+  // Straight to the artifact, rather than home for a moment first.
+  if (id) reading(true);
   try {
     await refresh();
-    const id = location.pathname.split("/")[2];
     if (id) await load(id);
   } catch (e) {
     toast(`Cannot reach shartifacts: ${e.message}`);

@@ -20,7 +20,7 @@ go vet ./...
 go test ./...         # add -race when you touch concurrency
 ```
 
-Run `npm run test:browser` when you change `web/`, and `npm run test:apps` when you change apps or the runner (they need Chrome or Playwright Chromium). For Compose, Dockerfile or `deploy/` changes, run `docker compose config -q`, and bring the stack up if you can.
+Run `npm run test:browser` and `npm run test:library` when you change `web/`, and `npm run test:apps` when you change apps or the runner (they need Chrome or Playwright Chromium). For Compose, Dockerfile or `deploy/` changes, run `docker compose config -q`, and bring the stack up if you can.
 
 Conventions:
 

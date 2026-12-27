@@ -11,6 +11,7 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="stylesheet" href="/design-system.css" />
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/menu.css" />
     <link rel="stylesheet" href="/connect.css" />
     <link rel="stylesheet" href="/mode-switch.css" />
     <link rel="stylesheet" href="/qr.css" />
@@ -22,35 +23,39 @@
     <script src="/icons.js" defer></script>
     <script src="/connect.js" defer></script>
     <script src="/qr.js" defer></script>
+    <script src="/library.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <button id="library-backdrop" class="library-backdrop" aria-label="Close library" hidden></button>
     <aside class="sidebar" id="sidebar" aria-label="Library">
-      <button id="close-library" class="mobile-only">Close library ×</button>
-      <a class="brand" href="/artifacts" aria-label="shartifacts artifacts home"
+      <!-- On a narrow screen this is the whole page rather than a side of it, and the menu at
+           its foot moves up here (placeLibraryMenu in app.js). -->
+      <header id="library-head" class="library-head">
+      <a class="brand" href="/artifacts" data-home aria-label="shartifacts artifacts home"
         ><span class="brand-mark" aria-hidden="true"
           ><svg viewBox="0 0 40 40" fill="currentColor">
             <path
               d="M18 2h4l1 13L33 6l3 3-10 10 12-1v4l-13 1 9 10-3 3-10-10 1 12h-4l-1-13L7 34l-3-3 10-10-12 1v-4l13-1L6 7l3-3 10 10z"
             /></svg></span
-        ><span>shartifacts<small>Your own little internet</small></span></a
+        ><span class="brand-name">shartifacts</span></a
       >
       <nav class="mode-switch" aria-label="Artifacts or apps">
         <a href="/artifacts" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg><span class="label">Artifacts</span></a
         ><a href="/"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span class="label">Apps</span></a>
       </nav>
+      </header>
       <div class="search">
-        <span aria-hidden="true">⌕</span
-        ><input
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="5"/><path d="m13 13 4 4"/></svg>
+        <input
           id="search"
           type="search"
           aria-label="Search artifacts"
           aria-describedby="search-help"
-          placeholder="Search titles, content, tags…"
+          placeholder="Search"
+          title="Search titles, content and tags (/)"
           autocomplete="off"
           spellcheck="false"
-        /><kbd title="Press / to search">/</kbd>
+        />
       </div>
       <p id="search-help" class="visually-hidden">
         Typos are fine. Filters: kind:react, tag:finance or #finance, is:pinned, is:archived, has:comments, has:video, updated:week, before:90d, "exact phrase", -exclude.
@@ -58,18 +63,8 @@
       <p id="did-you-mean" class="did-you-mean" hidden>
         Did you mean <button id="suggestion" type="button"></button>?
       </p>
-      <div class="library-heading">
-        <span><span id="library-label">THE LIBRARY</span> <span id="count">0</span></span
-        ><span class="library-tools"
-          ><button id="toggle-select" type="button" aria-pressed="false">Select</button
-          ><button
-            id="toggle-filters"
-            type="button"
-            aria-expanded="false"
-            aria-controls="filters"
-          >Filters<span id="filter-count" hidden></span></button
-        ></span>
-      </div>
+      <!-- Where there is no room for the projects beside the list, they filter it from here. -->
+      <nav id="project-chips" class="project-chips" aria-label="Projects" hidden></nav>
       <div id="filters" class="filters" hidden>
         <div class="library-filters">
           <select id="filter" aria-label="Filter by type">
@@ -110,6 +105,13 @@
         <div id="tag-chips" class="tag-chips" role="group" aria-label="Filter by tag" hidden></div>
       </div>
       <div id="active-filters" class="active-filters" role="group" aria-label="Active filters" hidden></div>
+      <!-- Shown only while the list is something other than the whole library. -->
+      <div id="library-heading" class="library-heading" hidden>
+        <span><span id="library-label"></span> <span id="count">0</span></span
+        ><span class="library-tools"
+          ><button id="end-select" type="button" hidden>Done</button
+          ><button id="leave-archive" type="button" hidden>Back to the library</button></span>
+      </div>
       <div id="bulk-bar" class="bulk-bar" role="toolbar" aria-label="Selected artifacts" hidden>
         <span id="bulk-count" aria-live="polite">None selected</span
         ><button id="bulk-all" type="button">Select all</button
@@ -118,52 +120,102 @@
         ><button id="bulk-delete" type="button" class="danger">Delete forever</button>
       </div>
       <nav id="library" aria-label="Artifact library"></nav>
-      <button id="toggle-archive" class="archive-link" type="button" aria-pressed="false">
-        <span aria-hidden="true">▤</span> Archive
-      </button>
-      <footer>
+      <footer id="library-foot">
         <!-- Agents make most artifacts, so making one by hand is here rather than at the top. -->
         <div id="sidebar-menu" class="sidebar-menu" hidden>
-          <button id="new">✎ New artifact <kbd>N</kbd></button>
-          <button id="share-file">↑ Share a file</button>
-          <button id="media">＋ Media library</button>
-          <button id="connect" data-connect>⌁ Connect an agent</button>
-          <button id="signin" data-signin>⚿ Sign-in</button>
+          <button id="new">New artifact <kbd>N</kbd></button>
+          <button id="share-file">Share a file</button>
+          <button id="media">Media library</button>
+          <hr />
+          <button id="toggle-filters" type="button" aria-expanded="false" aria-controls="filters">Filter by type, date or tag</button>
+          <button id="toggle-select" type="button" aria-pressed="false">Select several</button>
+          <button id="toggle-archive" type="button" aria-pressed="false">Archive</button>
+          <hr />
+          <button id="connect" data-connect>Connect an agent</button>
+          <button id="signin" data-signin>Sign-in</button>
+          <button id="viewer" class="viewer-chip" type="button" title="Who is using this browser">Who are you?</button>
           <div class="palette-picker" role="group" aria-label="Theme">
-            <span>Theme</span>
+            <span>Theme</span
+            ><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"></button>
             <div data-palette-picker></div>
           </div>
-          <p class="footer-note"><i></i> Local network · yours to keep</p>
         </div>
-        <!-- Who you are sits at the foot of the sidebar, where Slack and Discord put it. -->
-        <div class="footer-bar">
-          <button id="viewer" class="viewer-chip" type="button" title="Who is using this browser">Who are you?</button
-          ><button
-            id="toggle-sidebar-menu"
-            type="button"
-            aria-expanded="false"
-            aria-controls="sidebar-menu"
-            aria-label="New artifact, media, agents &amp; theme"
-            title="New artifact, media, agents &amp; theme"
-          ><span aria-hidden="true">⋯</span></button
-          ><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"></button>
-        </div>
+        <button
+          id="toggle-sidebar-menu"
+          type="button"
+          aria-expanded="false"
+          aria-controls="sidebar-menu"
+          title="New artifact, filters, archive, media, agents and theme"
+        ><svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="10" r="1.1" fill="currentColor"/><circle cx="10" cy="10" r="1.1" fill="currentColor"/><circle cx="15.5" cy="10" r="1.1" fill="currentColor"/></svg><span class="label">Media, agents and theme</span></button>
       </footer>
     </aside>
     <main class="workspace">
-      <!-- An open artifact's toolbar holds what is used on every visit: its title, version
-           and view, commenting and sharing. Everything else about it is in the details
-           panel the ⓘ button opens. -->
+      <!-- An open artifact fills the window under one toolbar: the way back, its title, Share,
+           and a menu for everything not used on every visit. -->
       <header class="topbar">
-        <button id="toggle-library" class="mobile-only" aria-controls="sidebar" aria-expanded="false"
-          ><svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg
-          ><span class="label">Library</span></button>
-        <span id="crumb">Workspace <span>/</span> Your artifacts</span>
-        <div class="artifact-title">
-          <span id="type-label" class="eyebrow">HTML</span>
-          <h1 id="artifact-name"></h1>
+        <button id="toggle-library" class="icon-button wide-only" aria-controls="sidebar" aria-expanded="false" aria-label="Show the library" title="Show the library"
+          ><svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg></button
+        ><a class="icon-button home-link wide-only" href="/artifacts" data-home aria-label="Home" title="Home"
+          ><svg viewBox="0 0 40 40" fill="currentColor">
+            <path
+              d="M18 2h4l1 13L33 6l3 3-10 10 12-1v4l-13 1 9 10-3 3-10-10 1 12h-4l-1-13L7 34l-3-3 10-10-12 1v-4l13-1L6 7l3-3 10 10z"
+            /></svg></a
+        ><a class="icon-button back-link narrow-only" href="/artifacts" data-home aria-label="Back to the library"
+          ><svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 6.5 10l5.5 5.5"/></svg></a>
+        <h1 id="artifact-name" class="artifact-title"></h1>
+        <span id="artifact-when" class="artifact-when"></span>
+        <span class="topbar-gap"></span>
+        <div class="menu-wrap">
+          <button id="share-toggle" class="primary" aria-expanded="false" aria-controls="share-menu" aria-haspopup="true"
+            ><svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12V3M6.5 6.5 10 3l3.5 3.5M4.5 10.5v6h11v-6"/></svg><span class="label">Share</span></button>
+          <div id="share-menu" class="menu" hidden>
+            <button id="share" type="button">Copy link</button
+            ><button id="share-public" type="button" role="switch" aria-checked="false"
+              ><span>Public link<small id="share-public-state">Checking…</small></span><i class="switch" aria-hidden="true"></i></button
+            ><a id="open-view" class="button" target="_blank" rel="noopener">Open on its own</a
+            ><a id="download" class="button" download>Download</a>
+            <hr />
+            <button id="share-out" type="button">All public links and QR codes…</button>
+          </div>
         </div>
-        <div id="view-controls" class="view-controls">
+        <div class="menu-wrap">
+          <button id="more-toggle" class="icon-button" aria-expanded="false" aria-controls="more-menu" aria-haspopup="true" aria-label="More" title="More"
+            ><svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="10" r="1.1" fill="currentColor"/><circle cx="10" cy="10" r="1.1" fill="currentColor"/><circle cx="15.5" cy="10" r="1.1" fill="currentColor"/></svg></button>
+          <div id="more-menu" class="menu" hidden>
+            <button id="toggle-details" type="button" title="I">Details, tags and related</button
+            ><button id="versions-link" type="button">Versions <span class="count"></span></button
+            ><button id="comments-link" type="button">Comments <span class="count"></span></button
+            ><button id="comment-mode" type="button" aria-pressed="false" title="C">Comment on the page</button>
+            <hr />
+            <button id="view-source" type="button">View source</button
+            ><button id="edit-by-hand" type="button" title="E">Edit by hand</button
+            ><button id="fullscreen" type="button">Fullscreen</button
+            ><button id="archive" type="button">Archive</button>
+          </div>
+        </div>
+      </header>
+      <!-- Home beside the list: the latest pages, then each project's newest. -->
+      <section id="home" class="home" aria-label="Home">
+        <div id="empty-home" class="empty-home" hidden>
+          <h1>Nothing here yet.</h1>
+          <p>Connect your agent and ask it for a page, a report or a small tool. What it makes shows up here.</p>
+          <div class="empty-actions">
+            <button id="welcome-connect" class="primary" data-connect>Connect your agent</button
+            ><button id="start">Paste or import source</button
+            ><button id="example" class="quiet">Try an interactive example</button>
+          </div>
+        </div>
+        <section id="gallery" class="gallery" aria-labelledby="gallery-heading" hidden>
+          <h2 id="gallery-heading">Latest</h2>
+          <div id="gallery-cards" class="gallery-cards"></div>
+        </section>
+        <section id="projects" class="projects" aria-labelledby="projects-heading" hidden>
+          <h2 id="projects-heading">Projects</h2>
+          <div id="project-grid" class="project-grid"></div>
+        </section>
+      </section>
+      <section id="artifact" hidden>
+        <div id="view-controls" class="view-controls" hidden>
           <select id="versions" aria-label="Artifact version" title="Version"></select>
           <div class="tabs" role="group" aria-label="Workspace view">
             <button data-view="preview" class="active" title="Preview"
@@ -180,68 +232,6 @@
               ><span class="label">Changes</span></button>
           </div>
         </div>
-        <span class="topbar-gap"></span>
-        <button id="comment-mode" class="artifact-control" aria-pressed="false" aria-label="Comment on part of the artifact" title="Comment on part of the artifact (C)"
-          ><svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15"><path d="M4 3.5h12a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H9l-4 3v-3H4A1.5 1.5 0 0 1 2.5 13V5A1.5 1.5 0 0 1 4 3.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10 6.5v5M7.5 9h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button
-        ><button id="comments-link" class="artifact-control" aria-controls="info-panel" aria-expanded="false" title="Comments"
-          ><svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15"><path d="M4 3.5h12a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H9l-4 3v-3H4A1.5 1.5 0 0 1 2.5 13V5A1.5 1.5 0 0 1 4 3.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M6.5 7.5h7M6.5 10.5h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg
-          ><span class="label">Comments</span><span class="sep" hidden></span><span class="count" hidden></span></button>
-        <div class="share-wrap artifact-control">
-          <button id="share-toggle" class="primary" aria-expanded="false" aria-controls="share-menu" aria-haspopup="true"
-            ><svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15"><path d="M10 12.5V3M6.5 6.5 10 3l3.5 3.5M4.5 10v6h11v-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg
-            ><span class="label">Share</span
-            ><svg class="caret" aria-hidden="true" viewBox="0 0 20 20" width="12" height="12"><path d="m5.5 8 4.5 4.5L14.5 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-          <div id="share-menu" class="menu share-menu" hidden>
-            <button id="share" type="button">Copy link</button
-            ><a id="open-view" class="button" target="_blank" rel="noopener">Open in a new tab <span aria-hidden="true">↗</span></a
-            ><a id="download" class="button" download>Download <span aria-hidden="true">↓</span></a>
-            <hr />
-            <button id="share-out" type="button"
-              ><span>Public read-only link…<small>Anyone with it can view, not change</small></span></button>
-          </div>
-        </div>
-        <button id="toggle-details" class="artifact-control" aria-controls="info-panel" aria-expanded="false" aria-label="Details" title="Details (I)"
-          ><svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 9v5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="6.2" r="1" fill="currentColor"/></svg></button>
-        <button id="fullscreen" class="artifact-control" aria-label="Fullscreen" title="Fullscreen">⛶</button>
-        <span class="local-badge">● SELF HOSTED</span>
-      </header>
-      <section id="welcome" class="welcome">
-        <div class="eyebrow">SMALL IDEAS. REAL THINGS.</div>
-        <h1>A home for<br />things you <em>make.</em></h1>
-        <p>
-          Little tools, living documents, and experiments.<br />Made by you and
-          your agents. Kept on your network.
-        </p>
-        <div class="welcome-actions">
-          <button id="welcome-connect" class="primary" data-connect>
-            Connect your agent</button
-          ><button id="start" class="quiet">Paste or import source</button
-          ><button id="example" class="quiet">
-            Try an interactive example
-          </button>
-        </div>
-        <div class="specimen" aria-hidden="true">
-          <div class="specimen-bar"><span></span> a-little-idea.html</div>
-          <pre>
-&lt;article class="card"&gt;
-  &lt;h1&gt;Make it real.&lt;/h1&gt;
-  &lt;video controls
-    playsinline
-    src="/media/your-clip.mp4"&gt;
-  &lt;/video&gt;
-&lt;/article&gt;</pre>
-          <small>Your source. Your media. Your space.</small>
-        </div>
-        <div class="welcome-bottom">
-          <span>01 — CREATE</span><span>02 — ITERATE</span
-          ><span>03 — KEEP & SHARE</span>
-        </div>
-        <section id="gallery" class="gallery" aria-labelledby="gallery-heading" hidden>
-          <h2 id="gallery-heading">Recently made</h2>
-          <div id="gallery-cards" class="gallery-cards"></div>
-        </section>
-      </section>
-      <section id="artifact" hidden>
         <div id="archived-notice" class="notice archived-notice" hidden>
           <span id="archived-at">Archived.</span> It stays out of the library and search until restored.
           <button id="unarchive">Restore to library</button
@@ -381,12 +371,11 @@
             </div>
             <button id="close-panel" type="button" aria-label="Close details" title="Close (Esc)">×</button>
           </div>
-          <!-- On a narrow screen the version and view switches move here from the toolbar. -->
-          <div id="panel-view-slot" class="panel-view-slot"></div>
           <section id="about" class="panel-body" role="tabpanel" aria-labelledby="tab-about">
             <p id="artifact-description" class="artifact-description" hidden></p>
             <p id="artifact-tags" class="tag-chips artifact-tags" hidden></p>
             <dl class="props">
+              <dt>Project</dt><dd><button id="prop-project" class="link" type="button"></button></dd>
               <dt>Type</dt><dd id="prop-kind"></dd>
               <dt>Saved</dt><dd id="saved-at"></dd>
               <dt>Created</dt><dd id="prop-created"></dd>
@@ -406,16 +395,13 @@
                 >Replace file<input id="replace-file" type="file" /></label>
             </div>
             <div class="panel-actions panel-danger">
-              <button id="archive" type="button">Archive artifact</button
-              ><button id="delete" type="button" class="danger">Delete artifact &amp; history</button>
+              <button id="delete" type="button" class="danger">Delete artifact &amp; history</button>
             </div>
           </section>
           <section id="versions-panel" class="panel-body" role="tabpanel" aria-labelledby="tab-versions" hidden>
             <ol id="timeline" class="timeline"></ol>
-            <p class="fineprint">
-              Every saved version stays in your library. Pick one to view it, and
-              <strong>Changes</strong> shows what it changed.
-            </p>
+            <button id="show-changes" class="panel-wide" type="button">See what changed</button>
+            <p class="fineprint">Every saved version is kept. Pick one to view it.</p>
           </section>
           <section id="comments" class="panel-body comments" role="tabpanel" aria-labelledby="tab-comments" hidden>
             <div class="comments-heading">
@@ -423,9 +409,8 @@
                 ><input type="checkbox" id="show-resolved" /> Show resolved</label>
             </div>
             <p class="fineprint">
-              Notes for yourself or your agent. Press <kbd>C</kbd> (or the bubble with
-              a plus beside <strong>Comments</strong>) and click anything in the artifact
-              to comment on it there.
+              Notes for yourself or your agent. Press <kbd>C</kbd> and click anything in
+              the artifact to comment on it there.
               Agents read and answer them with <code>artifact_comments</code>.
             </p>
             <div id="threads" class="threads"></div>
@@ -484,7 +469,7 @@
         </label>
         <p id="create-file-hint" hidden>
           Up to 256 MiB. It opens as a page with a Download button, and
-          <strong>Share → Public read-only link</strong> makes a link for anyone.
+          <strong>Share → Public link</strong> makes a link for anyone.
         </p>
         <progress id="create-progress" max="1" value="0" hidden></progress>
         <div class="dialog-bottom">

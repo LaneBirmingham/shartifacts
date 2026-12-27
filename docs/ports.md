@@ -6,9 +6,9 @@ The registry is a ledger, not a scan. shartifacts cannot see other machines, so 
 
 **App backends never need it.** shartifacts gives each backend its own free loopback port as `$PORT`, inside the runner, so they cannot collide with each other or with anything on the host.
 
-## In the hub
+## On the apps page
 
-**Ports in use**, on the apps home page, lists every claim by machine: the port (and `/udp` for UDP), the service and its note, who looks after it and when it last changed. **×** releases a claim once the service no longer listens there.
+**⋯ → Ports and runtime**, on the apps page, lists every claim by machine: the port (and `/udp` for UDP), the service and its note, who looks after it and when it last changed. **×** releases a claim once the service no longer listens there.
 
 ## For agents
 

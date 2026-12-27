@@ -98,19 +98,36 @@ code {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px 0 16px;
+  gap: 18px;
+  padding: 0 10px 0 16px;
   border-bottom: 1px solid var(--hairline);
-  background: var(--surface-soft);
+}
+.hub-bar .menu-wrap {
+  margin-left: auto;
+}
+.menu-wrap > .icon-button {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.menu-wrap > .icon-button:hover,
+.menu-wrap > .icon-button[aria-expanded="true"] {
+  background: var(--surface-card);
+  color: var(--ink);
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   color: var(--ink);
   text-decoration: none;
-  font: 400 20px var(--font-display);
-  letter-spacing: -0.8px;
+  font: 500 25px/1 var(--font-display);
+  letter-spacing: -0.03em;
   flex-shrink: 0;
 }
 .brand-mark svg {
@@ -129,7 +146,7 @@ code {
   scrollbar-width: none;
   padding-top: 10px;
   /* Opaque, so it scrolls on the GPU (see .home). */
-  background: var(--surface-soft);
+  background: var(--canvas);
 }
 .tabs::-webkit-scrollbar {
   display: none;
@@ -154,8 +171,7 @@ code {
   user-select: none;
 }
 .tab[aria-selected="true"] {
-  background: var(--canvas);
-  border-color: var(--hairline);
+  background: var(--surface-card);
   color: var(--ink);
   margin-bottom: -1px;
   height: calc(100% + 1px);
@@ -224,13 +240,6 @@ code {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.hub-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
 /* ---- panels ----------------------------------------------------------------- */
 .panels {
   flex: 1;
@@ -264,82 +273,12 @@ code {
 }
 .home-inner {
   width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 56px 32px 96px;
+  padding: 26px 36px 64px;
 }
-.hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 48px;
-  align-items: end;
-  margin-bottom: 64px;
-}
-.hero h1 {
-  font: 400 clamp(44px, 7vw, 84px) / 1 var(--font-display);
-  letter-spacing: -0.035em;
-  margin: 16px 0 18px;
-}
-.hero h1 em {
-  color: var(--primary-text);
-}
-.lede {
-  font-size: 17px;
-  line-height: 1.6;
-  color: var(--body);
-  max-width: 580px;
-  margin: 0 0 28px;
-}
-.hero-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.hero-actions .primary {
-  padding: 12px 18px;
-}
-.runtime {
-  margin: 0;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-xl);
-  background: var(--surface-soft);
-  padding: 6px 20px;
-}
-.runtime div {
-  padding: 14px 0;
-  border-bottom: 1px solid var(--hairline);
-}
-.runtime div:last-child {
-  border-bottom: 0;
-}
-.runtime dt {
-  font: 500 12px var(--font-body);
-  letter-spacing: 1.5px;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin-bottom: 6px;
-}
-.runtime dd {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--body-strong);
-}
-.runtime .warn {
-  color: var(--warning-text);
-}
-.section-heading {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  border-bottom: 1px solid var(--hairline);
-  padding-bottom: 12px;
-  margin-bottom: 24px;
-}
-.section-heading h2 {
-  font: 400 28px var(--font-display);
-  letter-spacing: -0.6px;
-  margin: 0;
+.home h1 {
+  font: 500 32px/1.1 var(--font-display);
+  letter-spacing: -0.025em;
+  margin: 0 0 14px;
 }
 .count {
   color: var(--muted);
@@ -347,56 +286,109 @@ code {
 }
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 14px;
 }
 .app-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  text-align: left;
-  align-items: stretch;
   justify-content: flex-start;
-  white-space: normal;
-  padding: 22px;
-  border-radius: var(--radius-xl);
-  background: var(--surface-card);
-  border: 1px solid transparent;
-  min-height: 168px;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: light-dark(#fff, var(--surface-card));
+  text-align: left;
 }
-.card-top {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.app-card:hover {
+  border-color: var(--muted-soft);
 }
 .card-icon {
-  width: 38px;
-  height: 38px;
+  --hue: #c9405f;
   display: grid;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--canvas);
-  font-size: 19px;
   flex-shrink: 0;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  background: light-dark(color-mix(in srgb, var(--hue) 20%, var(--canvas)), color-mix(in srgb, var(--hue) 55%, var(--canvas)));
+  font-size: 24px;
+}
+.card-icon.letter {
+  background: var(--hue);
+  color: #fff;
+  font: 500 24px/1 var(--font-display);
+}
+.card-icon[data-hue="1"] {
+  --hue: #7a4fd0;
+}
+.card-icon[data-hue="2"] {
+  --hue: #147d64;
+}
+.card-icon[data-hue="3"] {
+  --hue: #a65f00;
+}
+.card-icon[data-hue="4"] {
+  --hue: #4a5468;
+}
+.card-icon[data-hue="5"] {
+  --hue: #1f6fc4;
+}
+.card-icon[data-hue="6"] {
+  --hue: #9a4b8f;
+}
+.card-icon[data-hue="7"] {
+  --hue: #5f7a1f;
+}
+.card-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.card-name,
+.card-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .card-name {
-  font: 400 21px/1.2 var(--font-display);
-  letter-spacing: -0.4px;
-  overflow-wrap: anywhere;
+  font-size: 16px;
+  font-weight: 500;
 }
-.card-desc {
-  color: var(--body);
-  font-size: 13px;
-  line-height: 1.5;
-  flex: 1;
-  margin: 0;
-}
-.card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 13px;
+.card-line {
   color: var(--muted);
+  font-size: 13px;
+}
+.card-line.building {
+  color: var(--warning-text);
+}
+.card-line.failed {
+  color: var(--error);
+}
+.quiet-apps {
+  margin-top: 18px;
+}
+.quiet-apps summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -8px;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  list-style: none;
+}
+.quiet-apps summary::-webkit-details-marker {
+  display: none;
+}
+.quiet-apps summary:hover {
+  background: var(--surface-card);
+}
+.quiet-apps summary:focus-visible {
+  outline: 2px solid var(--primary);
+}
+.quiet-apps[open] summary svg {
+  rotate: 90deg;
+}
+.quiet-apps .app-grid {
+  margin-top: 10px;
 }
 .pill {
   display: inline-flex;
@@ -453,9 +445,6 @@ code {
   font-size: 14px;
   color: var(--body-strong);
 }
-.hero-connect {
-  display: none;
-}
 .empty-actions {
   display: flex;
   flex-wrap: wrap;
@@ -472,7 +461,7 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 10px 6px 16px;
+  padding: 3px 10px 3px 16px;
   border-bottom: 1px solid var(--hairline);
   min-height: 48px;
   flex-shrink: 0;
@@ -497,15 +486,22 @@ code {
 .app-tools {
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 4px;
   flex-shrink: 0;
 }
-.app-tools > * {
-  padding: 7px 10px;
-  font-size: 13px;
+.app-tools > button {
+  height: 34px;
+  padding: 0 14px;
 }
-.app-tools [aria-pressed="true"] {
-  background: var(--surface-card);
+.app-more.has-errors::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--error);
 }
 .badge {
   min-width: 16px;
@@ -1019,15 +1015,20 @@ dialog label > input:not([type="radio"]):not([type="checkbox"]) {
   white-space: pre-wrap;
   margin-top: 6px;
 }
-.ports-heading {
-  margin-top: 72px;
+#server-dialog h2 {
+  margin: 0;
 }
-.section-lede {
-  color: var(--body);
-  font-size: 14px;
-  line-height: 1.6;
-  max-width: 640px;
-  margin: -8px 0 20px;
+#server-dialog h3 {
+  font-family: var(--font-body);
+  margin: 24px 0 6px;
+  font-size: 16px;
+  font-weight: 500;
+}
+#server-dialog .kv {
+  margin-top: 10px;
+}
+#server-dialog .warn {
+  color: var(--warning-text);
 }
 .port-hosts {
   display: grid;
@@ -1141,33 +1142,15 @@ dialog label > input:not([type="radio"]):not([type="checkbox"]) {
 
 /* ---- small screens ---------------------------------------------------------- */
 @media (max-width: 820px) {
-  .hero {
-    grid-template-columns: 1fr;
-    gap: 28px;
-    margin-bottom: 40px;
-  }
   .home-inner {
-    padding: 32px 16px 64px;
-  }
-  .brand-name,
-  #connect {
-    display: none;
-  }
-  .hero-connect {
-    display: inline-block;
+    padding: 18px 28px 48px;
   }
   .hub-bar {
-    padding: 0 8px 0 12px;
-    gap: 8px;
+    padding: 0 8px 0 16px;
+    gap: 12px;
   }
-  .app-toolbar {
-    flex-wrap: wrap;
-    padding: 6px 8px;
-  }
-  .app-tools {
-    width: 100%;
-    overflow-x: auto;
-    background: var(--canvas);
+  .has-tabs .brand-name {
+    display: none;
   }
   .drawer {
     position: absolute;
@@ -1177,5 +1160,22 @@ dialog label > input:not([type="radio"]):not([type="checkbox"]) {
   }
   .app-body {
     position: relative;
+  }
+}
+@media (max-width: 640px) {
+  .brand-name {
+    display: none;
+  }
+  .home-inner {
+    padding-inline: 16px;
+  }
+  /* The tab above shows the app's icon, and its Versions panel switches versions. */
+  .app-toolbar {
+    padding-inline: 16px 8px;
+    gap: 6px;
+  }
+  .app-toolbar .app-icon,
+  .app-toolbar .version {
+    display: none;
   }
 }

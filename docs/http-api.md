@@ -60,7 +60,7 @@ curl -H 'Content-Type: application/json' http://localhost:8080/api/artifacts/bul
 | `GET /api/connectors`, `POST /api/connectors/call`, `POST /api/connectors/describe` | `{server, tool, input}` | The `mcp` capability's connectors |
 | `GET/POST /api/artifacts/{id}/shares`, `DELETE /api/shares/{token}`, `GET /api/config` | `{version}` (0 follows the latest) | Read-only share links; `share_origin` says whether sharing is on |
 | `GET /s/{token}` (and `/meta`, `/preview…`, `/api/me`, `POST /api/db` and `/api/storage` reads, `/api/live`) | | The share page and its read-only runtime, on the share origin |
-| `GET/POST /api/apps` | `{name, description, icon, files, binary_files, template}` or a zip/tar.gz body with `?name=` | List apps (with the runtime) or create one with its first version |
+| `GET/POST /api/apps` | `{name, description, icon, files, binary_files, template}` or a zip/tar.gz body with `?name=` | List apps (with the runtime; `deployed_at` is when the live version was deployed) or create one with its first version |
 | `GET/PATCH/DELETE /api/apps/{id}` | `{name, description, icon, pinned}` | Read (`?logs` adds build logs), change or delete an app |
 | `POST /api/apps/{id}/deployments` | `{base_version, files, binary_files, merge, remove, edits, note, promote}` or a zip/tar.gz body with `?note=&merge=&promote=&base_version=` | Deploy a version (`201`; `202` while it is still building) |
 | `GET /api/apps/{id}/deployments/{n}/files[/{path}]`, `GET /api/apps/{id}/download?version=` | | A version's file list, one file, or its source as a zip |

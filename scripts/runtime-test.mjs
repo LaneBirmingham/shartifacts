@@ -245,12 +245,17 @@ try {
   assert.ok(await loaded(own, "#pic"), "workspace media");
   assert.ok(await loaded(own, "#asset"), "workspace asset");
   assert.equal(await own.locator("#mine").textContent(), "owner only");
-  await ws.locator("#toggle-details").click(); // the artifact's actions live in its details
-  await ws.getByRole("button", { name: "More artifact actions" }).click();
-  await ws.getByRole("button", { name: "Share read-only link…" }).click();
-  await ws.getByRole("button", { name: "Link that follows new versions" }).click();
-  await ws.locator(".share-row code").first().waitFor();
-  const link = await ws.locator(".share-row code").first().textContent();
+  await ws.locator("#share-toggle").click();
+  await ws.locator("#share-out").click();
+  // Clicked again if no link appears: the dialog opens over the preview, and a click right
+  // after can still land on the frame under it.
+  const row = ws.locator(".share-row code").first();
+  for (let tries = 1; ; tries++) {
+    await ws.getByRole("button", { name: "Link that follows new versions" }).click();
+    if (await row.waitFor({ timeout: 5000 }).then(() => true, () => false)) break;
+    assert.ok(tries < 3, "no link after three clicks");
+  }
+  const link = await row.textContent();
   assert.ok(link.startsWith(shareOrigin + "/s/"), link);
   const visitor = await (await browser.newContext()).newPage();
   const visitorErrors = [];
