@@ -1,31 +1,28 @@
 # Mobile workspace and fullscreen
 
-At widths up to 900 CSS pixels, **Library** opens a drawer with search,
-the **Artifacts · Apps** switch, the folding **Filters** (tag chips, type, time
-and contents), and the menu for a new artifact, media, agent connection and
-sign-in. Close it with **Close library**, the backdrop, or Escape (Escape in a
-search box with text clears it first). Selecting an artifact closes it; a tag
-in the details panel opens it, filtered to that tag.
-The drawer keeps keyboard focus inside and restores focus when closed.
+Up to 900 CSS pixels wide, which covers phones and an unfolded foldable, the
+library is the home page: search, a row of project chips and the list by day,
+at the full width of the window and scrolled with it. There is no sidebar or
+drawer. The **⋯** menu (new artifact, files, media, filters, select, archive,
+agents, sign-in and theme) sits at the top beside the **Artifacts · Apps**
+switch. An open artifact replaces the list, and its back arrow, or the
+browser's Back, returns to the same place in it.
 
-An open artifact fills the workspace beneath the toolbar at every width (52
-pixels up to 900, 64 above). The toolbar holds the title, the version and view
-switches, **Comment** (comment mode), **Comments**, **Share**, **ⓘ** (details)
-and **Fullscreen**. Below 1280 pixels the views and comment buttons are icons,
-their words kept as names for screen readers, and **Comments** shows its count
-as a number. Up to 900 pixels the version and view switches move to the top of
-the details panel, and picking a view there closes the panel; up to 640 the
-library and Share buttons are icons too, and up to 480 the title gives way to
-the buttons.
+An open artifact fills the window beneath the toolbar at every width (52 pixels
+up to 900, 48 above). The toolbar holds the way back, the title, **Share** and
+**⋯**; the title shortens before a button does. The version and view switches
+are a strip that shows with the source.
 
-**ⓘ** and **Comments** open one side panel (full width on phones), on its
-**About** or **Comments** tab, that Escape or × closes; it closes again when
-another artifact opens. From 1280 pixels the panel sits beside the artifact
-rather than over it, so its pins stay in view; on a phone, showing a thread's
-spot in the artifact closes the panel first. **Edit title, description & tags**
-closes it and starts editing. The
-comment composer opens beside what was picked and stays inside the screen. Large screens retain the
-permanent library, with the viewer chip at its foot.
+Details, versions and comments open in one side panel (full width on phones)
+that Escape or × closes; it closes again when another artifact opens. From 1280
+pixels the panel sits beside the artifact rather than over it, so its pins stay
+in view; on a phone, showing a thread's spot in the artifact closes the panel
+first. **Edit title, description & tags** closes it and starts editing. The
+comment composer opens beside what was picked and stays inside the screen.
+
+The apps page is one column of cards on a phone and two on an unfolded
+foldable. With apps open, their tabs share the top bar and the switch becomes
+icons on a phone.
 
 **Fullscreen** displays the artifact alone with an **Exit fullscreen** button.
 It uses browser fullscreen when available and otherwise fills the page viewport,
@@ -56,13 +53,13 @@ The baseline confirmed the breakpoint gap and excessive chrome. The video
 fixture did **not** reproduce horizontal overflow before the change; the reported
 812-pixel overflow was not universal. Afterward, automated assertions also cover
 320, 430, 640, 812, 900, 901, 1024, and 1440-pixel widths, a 200-character title,
-expanded mobile details, and short-screen editing.
+the menus and details at each, and short-screen editing.
 
 `npm run test:browser` builds and runs an isolated server against temporary data.
 It verifies the html, react, markdown, svg, mermaid and code kinds in fullscreen at phone, fold, and desktop widths;
 native video fullscreen by clicking the browser's control and checking the actual
 fullscreen element; absent/denied Fullscreen API fallback; external fullscreen
-exit; view restoration; pinned historical links; keyboard save; drawer dismissal;
+exit; view restoration; pinned historical links; keyboard save; the way back to the list;
 and existing draft, conflict, sandbox, media, and persistence contracts.
 Screenshots are written under `test-results/`, including `mobile-before-*.png`
 from the baseline run, `mobile-after-*.png`, `fullscreen-*.png`, and

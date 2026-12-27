@@ -33,13 +33,13 @@
   height: 15px;
   flex-shrink: 0;
 }
-/* In the Apps bar on a phone the icons carry it, leaving room for open apps; the words stay
-   for screen readers. The library drawer has room for them. */
+/* With apps open on a phone the icons carry it, leaving room for their tabs; the words stay
+   for screen readers. */
 @media (max-width: 480px) {
-  .hub-bar .mode-switch a {
+  .has-tabs .mode-switch a {
     padding: 6px 9px;
   }
-  .hub-bar .mode-switch .label {
+  .has-tabs .mode-switch .label {
     position: absolute;
     width: 1px;
     height: 1px;

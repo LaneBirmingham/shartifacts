@@ -2,7 +2,11 @@
 
 Apps are full-stack micro frontends. Each opens as a tab on the home page, keeps running while you switch tabs, and has every deployment as a numbered, immutable version.
 
-**Focus.** **⤢ Focus** in an app's toolbar fills the window with the app: the same frame grows over the hub, so nothing reloads and the hub keeps its storage. A pill at the top edge names the app and tucks into a small handle after a moment; tap the handle to bring it back. Leave with the pill's **Exit**, Back, **Esc** (twice when the app has the keyboard, since the app's own menus and dialogs get the first press) or by switching tabs. `/apps/{id}?focus` opens an app focused, which makes a good bookmark or home-screen link. In the installed app (`display-mode: standalone`), where there is no browser around a page, **Open ↗** is hidden so it cannot strand you on the bare app page; Focus does that job.
+**The apps page** shows each app with when its live version was deployed, or what its latest deploy is doing. Trying an idea makes an app too, so apps nobody has come back to fold into **Demos and experiments** at the foot: those not pinned, shared, open in a tab, on their fourth version or later, or changed or opened in this browser in the last 30 days (fewer than three stay where they are). Pin one in its **Settings** to keep it at the top. The page's **⋯** menu has **New app**, **How apps are built**, **Ports and runtime** (what the server builds and how it confines backends, and the [ports](ports.md) registry), **Connect an agent**, sign-in and the theme.
+
+An open app's toolbar has the version shown, **Focus** and **Share**, and **⋯** for **Versions**, **Logs**, **Settings**, reloading, installing and opening it on its own.
+
+**Focus.** **Focus** in an app's toolbar fills the window with the app: the same frame grows over the hub, so nothing reloads and the hub keeps its storage. A pill at the top edge names the app and tucks into a small handle after a moment; tap the handle to bring it back. Leave with the pill's **Exit**, Back, **Esc** (twice when the app has the keyboard, since the app's own menus and dialogs get the first press) or by switching tabs. `/apps/{id}?focus` opens an app focused, which makes a good bookmark or home-screen link. In the installed app (`display-mode: standalone`), where there is no browser around a page, **Open on its own** is hidden so it cannot strand you on the bare app page; Focus does that job.
 
 **The stack is fixed**, so every app builds and deploys the same way:
 
@@ -50,7 +54,7 @@ A deploy builds the version, starts its backend once, and makes it live; a faile
 
 A frontend-only change therefore costs about the size of the files it changed. The tab's **Settings** panel shows how much disk the app's versions and its backend data take. `SHARTIFACTS_APP_DATA_QUOTA` caps backend data per app.
 
-**Logs.** A tab's **Logs** panel, `get_app` with `logs: true` and `GET /api/apps/{id}/logs` show the backend's stdout and stderr, starts, exits and crashes, the build log, and errors browsers hit in the app's pages.
+**Logs.** An app's **⋯ → Logs** panel, `get_app` with `logs: true` and `GET /api/apps/{id}/logs` show the backend's stdout and stderr, starts, exits and crashes, the build log, and errors browsers hit in the app's pages.
 
 **Public links.** With `SHARTIFACTS_SHARE_ORIGIN` set (see [sharing.md](sharing.md)), **Share** makes a link at `https://share.example.com/p/<token>/` that follows the live version or stays on one. Visitors use the whole app, frontend and backend; a **read-only** link refuses everything but `GET` and `HEAD` before it reaches the backend. On the share hostname only `/p/…` and `/s/…` are served. Revoking a link ends it at once. With `-app-origin` as well, links move to a hostname of the app's own, where the page keeps localStorage, IndexedDB and cookies (see [sharing.md](sharing.md#apps-on-hostnames-of-their-own)).
 
@@ -60,11 +64,11 @@ A frontend-only change therefore costs about the size of the files it changed. T
 - a tile the hub draws from the app's emoji or the first letter of its name, when its tab is opened (the browser has the emoji font; the server keeps the tile);
 - the workspace's icon.
 
-The hub page for an app (`/apps/{id}`) links that app's manifest in the HTML it is served with, so a browser that decides on a page as it loads already sees the app and not the workspace. The **⤓ Install** button in the app's toolbar uses that: on a page loaded as the app it opens the browser's install prompt, and from anywhere else it reloads the page as the app (`/apps/{id}?install`) and offers the prompt there. If the browser offers nothing (Chrome says the workspace is "already installed" when you are in the installed workspace app itself), use Chrome rather than the installed shartifacts window.
+The hub page for an app (`/apps/{id}`) links that app's manifest in the HTML it is served with, so a browser that decides on a page as it loads already sees the app and not the workspace. **Install as an app** in the app's **⋯** menu uses that: on a page loaded as the app it opens the browser's install prompt, and from anywhere else it reloads the page as the app (`/apps/{id}?install`) and offers the prompt there. If the browser offers nothing (Chrome says the workspace is "already installed" when you are in the installed workspace app itself), use Chrome rather than the installed shartifacts window.
 
 The same `https://` requirement as [installing the workspace](install.md#install-it-on-your-phone) applies.
 
-On Android this often fails once the workspace itself is installed: `/apps/{id}` lies inside the workspace's scope (`/`), and Chrome then treats the page as part of the installed shartifacts app ("Open in shartifacts") instead of offering a second one. A [private address](#a-private-address-for-each-app) avoids that, and with one set, **⤓ Install** uses it.
+On Android this often fails once the workspace itself is installed: `/apps/{id}` lies inside the workspace's scope (`/`), and Chrome then treats the page as part of the installed shartifacts app ("Open in shartifacts") instead of offering a second one. A [private address](#a-private-address-for-each-app) avoids that, and with one set, **Install as an app** uses it.
 
 **Smooth scrolling.** An app's own page scrolls on the GPU in a hub tab as it does opened on its own; the hub adds nothing to a scroll. Two things in an app's code keep it from a 120 Hz screen's rate, and the build guide tells agents to avoid both:
 
@@ -79,7 +83,7 @@ With `SHARTIFACTS_PRIVATE_APP_ORIGIN=https://*.apps.example.com`, every app also
 - **Sign-in.** With [sign-in](security.md#sign-in) on, the hostname asks for a sign-in of its own, because the workspace's session cookie stays on the workspace's hostname. A browser gets one by way of the workspace: `/apps/{id}/open` (signed in there) sends it to the app's hostname with a one-time ticket good for a minute, which is swapped for a host-only `__Host-shartifacts_app` cookie. That cookie is bound to the workspace session, so signing out of the workspace, or a new password, ends it too. Opening the address without one sends the browser to the workspace (`SHARTIFACTS_PUBLIC_ORIGIN`) to sign in and back. The backend never sees the cookie.
 - **What it gives the app.** An origin of its own: real `localStorage`, `IndexedDB` and cookies, apart from every other app's, and a manifest at `/_shartifacts/manifest.webmanifest` whose scope is the whole hostname, so it installs as itself whatever else is installed. Same-origin calls need no session token. `/vendor/` and `/media/` serve the bundled libraries and the workspace's media, unless the app has files there; `/_shartifacts/` is shartifacts' own.
 
-**⤓ Install** in an app's tab, and `get_app`'s `open_url`, open the app there signed in; then use the browser's install (Chrome on Android: **⋮ → Install app**). An app's **Settings** show the address, and its **Subdomain** sets the label. Changing it moves the address: the old one redirects, but storage and an installed app stay with the old hostname, so choose the label before installing.
+**⋯ → Install as an app** in an app's tab, and `get_app`'s `open_url`, open the app there signed in; then use the browser's install (Chrome on Android: **⋮ → Install app**). An app's **Settings** show the address, and its **Subdomain** sets the label. Changing it moves the address: the old one redirects, but storage and an installed app stay with the old hostname, so choose the label before installing.
 
 It needs, like the [public app hostnames](sharing.md#apps-on-hostnames-of-their-own):
 

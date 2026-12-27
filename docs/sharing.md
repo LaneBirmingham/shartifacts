@@ -87,14 +87,14 @@ curl -s -o /dev/null -w '%{http_code}\n' https://share.example.com/runtime.js   
 
 Then share something and open the link from outside:
 
-- **An artifact**: open it, choose **More → Share read-only link…**, then **Link that follows new versions**. The link should open with its images. After you revoke it, it should return `404`.
+- **An artifact**: open it, choose **Share** and turn on **Public link**, which copies a link that follows new versions. The link should open with its images. After you turn it off, it should return `404`.
 - **An app**: open its tab, then **Share**. With `SHARTIFACTS_APP_ORIGIN` set, the link opens on the app's own hostname.
 
 The workspace's hostname must **not** answer from outside. If it does, fix the edge before anything else.
 
 ## Share links in detail
 
-**More → Share read-only link…** makes a link that follows new versions or stays on the version shown, and revokes links (the API needs `version` said outright: a number, or `0` to follow new versions). A link pinned to a version pins the page, not its data: shared `db` documents, shared storage and assets are the artifact's current ones, live, as the page would show them.
+An artifact's **Share → Public link** switch makes a link that follows new versions, or revokes every link it has. **All public links and QR codes…** below it makes a link that follows new versions or stays on the version shown, and revokes links one at a time (the API needs `version` said outright: a number, or `0` to follow new versions). A link pinned to a version pins the page, not its data: shared `db` documents, shared storage and assets are the artifact's current ones, live, as the page would show them.
 
 A link to a [file artifact](media.md#files-to-download) opens a page with a Download button, and `/s/<token>/download` is the file itself. Agents make a link with `share: true` on `create_artifact` or `update_artifact`.
 

@@ -143,6 +143,9 @@ type AppSummary struct {
 	Shares      int       `json:"shares,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// DeployedAt is when the live version was deployed; UpdatedAt also moves with a new name
+	// or icon.
+	DeployedAt *time.Time `json:"deployed_at,omitempty"`
 }
 
 // AppMeta creates or changes an app's descriptive fields; nil keeps a field.
@@ -277,7 +280,7 @@ func (a App) summary() AppSummary {
 	}
 	if a.Live > 0 {
 		d := a.Deployments[a.Live-1]
-		out.Backend, out.Frontend = d.Backend, d.Frontend
+		out.Backend, out.Frontend, out.DeployedAt = d.Backend, d.Frontend, &d.CreatedAt
 	}
 	return out
 }

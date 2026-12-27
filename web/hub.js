@@ -206,6 +206,9 @@ function renderRuntime() {
     : built.length
       ? `${built.join(", ")} or prebuilt binaries, ${rt.os}/${rt.arch}, ${where}`
       : `Prebuilt binaries only (no Go or Rust toolchain), ${rt.os}/${rt.arch}, ${where}`;
+  // Without its runner no backend answers, which people need to hear before they open one.
+  $("#runtime-error").textContent = rt.error ? `App backends can't run: the runner is unreachable (${rt.error}).` : "";
+  $("#runtime-error").hidden = !rt.error;
   $("#rt-backends").title = rt.rust_note || "";
   $("#rt-backends").classList.toggle("warn", !!rt.error || !built.length);
   // The Rust template needs a Rust toolchain to build; without one it would only fail.
@@ -233,27 +236,68 @@ function statusOf(a) {
   return { cls: "ok", text: `v${a.live} live` };
 }
 
+// When each app was last opened in this browser, by id.
+const opened = saved.get("shartifacts.hub.opened", {});
+function markOpened(id) {
+  opened[id] = Date.now();
+  saved.set("shartifacts.hub.opened", opened);
+}
+
+// inUse is whether an app belongs in the main grid. Trying an idea out makes an app too, so
+// ones nobody has come back to fold away under it: anything pinned, shared, open, deployed a
+// few times, or opened or changed in the last month stays.
+const month = 30 * 86400e3;
+function inUse(a) {
+  return (
+    a.pinned || a.shares > 0 || a.live >= 4 || a.status === "building" || state.tabs.includes(a.id) ||
+    Date.now() - Math.max(new Date(a.updated_at), opened[a.id] || 0) < month
+  );
+}
+
+function cardLine(a) {
+  if (a.status === "building") return { cls: "building", text: `Deploying v${a.latest}…` };
+  if (a.status === "failed" && a.latest > a.live) return { cls: "failed", text: `v${a.latest} failed${a.live ? `, v${a.live} is live` : ""}` };
+  if (!a.live) return { cls: "", text: "Not deployed yet" };
+  return { cls: "", text: `Deployed ${longWhen(a.deployed_at)}${a.shares ? " · public link" : ""}` };
+}
+
+// An app's tile takes one of eight hues from its id, so it keeps its colour. Emoji sit on a
+// tint of it; an app without an icon gets its first letter on the full colour.
+function appTile(a) {
+  const emoji = typeof artifactIcon === "function" ? artifactIcon(a.icon) : "";
+  const tile = node("span", `card-icon${emoji ? "" : " letter"}`, emoji || ([...a.name.trim()][0] || "?").toUpperCase());
+  tile.dataset.hue = parseInt(a.id.slice(-4), 16) % 8;
+  tile.setAttribute("aria-hidden", "true");
+  return tile;
+}
+
+function appCard(a) {
+  const card = node("button", "app-card");
+  card.type = "button";
+  card.title = a.description || "";
+  const line = cardLine(a);
+  const text = node("span", "card-text");
+  text.append(node("span", "card-name", a.name), node("span", `card-line ${line.cls}`, line.text));
+  card.append(appTile(a), text);
+  card.onclick = () => openTab(a.id);
+  return card;
+}
+
+let homeShown = "";
 function renderHome() {
-  const grid = $("#app-grid");
-  grid.replaceChildren();
+  // Drawn only when something on it changed, so a poll never takes the focus off a card.
+  const key = JSON.stringify([state.apps, state.tabs, opened, new Date().toDateString()]);
+  if (key === homeShown) return;
+  homeShown = key;
+  let main = state.apps.filter(inUse),
+    quiet = state.apps.filter((a) => !inUse(a));
+  // Folding one or two away would only hide them, and an empty page helps nobody.
+  if (!main.length || quiet.length < 3) [main, quiet] = [state.apps, []];
   $("#empty").hidden = state.apps.length > 0;
-  $("#app-count").textContent = state.apps.length ? `${state.apps.length} app${state.apps.length === 1 ? "" : "s"}` : "";
-  for (const a of state.apps) {
-    const card = node("button", "app-card");
-    card.type = "button";
-    const top = node("div", "card-top");
-    top.append(node("span", "card-icon", icon(a.icon)), node("span", "card-name", a.name));
-    const meta = node("div", "card-meta");
-    const st = statusOf(a);
-    meta.append(node("span", `pill ${st.cls}`, st.text));
-    meta.append(node("span", "pill", a.live ? backendLabel[a.backend] || "Frontend only" : "—"));
-    if (a.pinned) meta.append(node("span", "pill", "Pinned"));
-    if (a.shares) meta.append(node("span", "pill", `${a.shares} link${a.shares === 1 ? "" : "s"}`));
-    meta.append(node("span", "pill", timeAgo(a.updated_at)));
-    card.append(top, node("p", "card-desc", a.description || ""), meta);
-    card.onclick = () => openTab(a.id);
-    grid.append(card);
-  }
+  $("#app-grid").replaceChildren(...main.map(appCard));
+  $("#quiet-grid").replaceChildren(...quiet.map(appCard));
+  $("#quiet-count").textContent = quiet.length;
+  $("#quiet-apps").hidden = !quiet.length;
 }
 
 // ---- tabs -----------------------------------------------------------------------
@@ -312,6 +356,8 @@ function renderTabs() {
     bar.append(tab);
   }
   $("#tab-home").setAttribute("aria-selected", String(state.active === "home"));
+  bar.hidden = !state.tabs.length;
+  document.body.classList.toggle("has-tabs", state.tabs.length > 0);
 }
 
 function persist() {
@@ -323,6 +369,7 @@ function openTab(id) {
     state.tabs.push(id);
     persist();
   }
+  markOpened(id);
   ensureView(id);
   activate(id);
 }
@@ -344,6 +391,7 @@ function closeTab(id) {
 function activate(id, push = true) {
   if (focused && focused.id !== id) leaveFocus({ animate: false, push: false });
   state.active = id;
+  if (id === "home") renderHome();
   for (const p of document.querySelectorAll(".panel")) p.classList.toggle("active", p.id === (id === "home" ? "home" : `panel-${id}`));
   renderTabs();
   const tab = id === "home" ? $("#tab-home") : document.getElementById(`tab-${id}`);
@@ -499,6 +547,7 @@ function ensureView(id) {
   $("#panels").append(panel);
   const view = { id, panel, frame: $("iframe", panel), version: "live", loadedLive: null, drawer: null, detail: null, errors: 0, logTimer: null };
   state.views.set(id, view);
+  wireMenu($(".app-more", panel), $(".app-tools .menu", panel));
   $(".reload", panel).onclick = () => loadFrame(view);
   $(".version", panel).onchange = (e) => {
     view.version = e.target.value;
@@ -553,6 +602,7 @@ function renderView(view) {
   const pill = $(".status", p);
   pill.className = `pill status ${st.cls}`;
   pill.textContent = st.text;
+  pill.hidden = st.cls === "ok"; // the version picker beside it already says so
   $(".open", p).href = frameURL(view.id, view.version);
   if (view.drawer) renderDrawer(view);
   renderFrameState(view);
@@ -970,6 +1020,7 @@ function updateBadge(view) {
   const badge = $("[data-drawer=logs] .badge", view.panel);
   badge.hidden = !view.errors;
   badge.textContent = String(view.errors);
+  $(".app-more", view.panel).classList.toggle("has-errors", view.errors > 0);
 }
 
 // Pages report errors (and readiness) and save their storage through postMessage; only our
@@ -1126,6 +1177,7 @@ $("#new-form").onsubmit = async (e) => {
   }
 };
 
+$("#show-server").onclick = () => $("#server-dialog").showModal();
 $("#show-guide").onclick = async () => {
   $("#guide-dialog").showModal();
   if ($("#guide-text").textContent) return;
@@ -1137,6 +1189,31 @@ $("#show-guide").onclick = async () => {
   }
 };
 
+
+// ---- the ⋯ menus ------------------------------------------------------------------
+
+function closeMenus(except) {
+  for (const menu of document.querySelectorAll(".menu:not([hidden])")) {
+    if (menu === except) continue;
+    menu.hidden = true;
+    $("[aria-haspopup]", menu.parentElement).setAttribute("aria-expanded", "false");
+  }
+}
+function wireMenu(button, menu) {
+  button.onclick = (e) => {
+    closeMenus(menu);
+    menu.hidden = !menu.hidden;
+    button.setAttribute("aria-expanded", String(!menu.hidden));
+    // Opened from the keyboard, the menu takes the focus.
+    if (!menu.hidden && e.detail === 0) $("button", menu).focus();
+  };
+  // Trying themes on keeps the menu open to try the next.
+  menu.addEventListener("click", (e) => e.target.closest("button, a") && !e.target.closest(".palette-picker") && closeMenus());
+}
+wireMenu($("#hub-more"), $("#hub-menu"));
+document.addEventListener("click", (e) => !e.target.closest(".menu-wrap") && closeMenus());
+// An app's frame keeps the clicks inside it, so the window losing its focus closes them too.
+addEventListener("blur", () => closeMenus());
 
 // ---- focus ----------------------------------------------------------------------
 
@@ -1276,6 +1353,12 @@ function route(push) {
 }
 addEventListener("popstate", () => route(false));
 addEventListener("keydown", (e) => {
+  const menu = e.key === "Escape" && document.querySelector(".menu:not([hidden])");
+  if (menu) {
+    closeMenus();
+    $("[aria-haspopup]", menu.parentElement).focus();
+    return;
+  }
   if (focused && e.key === "Escape" && !document.querySelector("dialog[open]")) {
     e.preventDefault();
     leaveFocus();

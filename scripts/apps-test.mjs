@@ -95,11 +95,16 @@ try {
 
   // The new main page: the launcher.
   await page.goto(base + "/");
-  await expect(page.getByRole("heading", { name: "Apps that run." })).toBeVisible();
-  await expect(page.locator("#rt-backends")).toContainText("Go");
+  await expect(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
+  await expect(page.locator(".app-card", { hasText: "Team notes" })).toContainText("Deployed today");
   await page.screenshot({ path: "test-results/apps-home.png" });
+  // What the server runs and the ports of the network are a menu away.
+  await page.locator("#hub-more").click();
+  await page.getByRole("button", { name: "Ports and runtime" }).click();
+  await expect(page.locator("#hub-menu")).toBeHidden();
+  await expect(page.locator("#rt-backends")).toContainText("Go");
 
-  // The port registry: an agent claims a port, the launcher lists it, a person releases it.
+  // The port registry: an agent claims a port, the page lists it, a person releases it.
   const claimed = await tool("ports", { op: "claim", host: "myserver", from: 8100, service: "grafana", note: "dashboards" });
   assert.equal(claimed.claim.port, 8100);
   const portRow = page.locator(".port-host", { hasText: "myserver" }).locator("tr", { hasText: "grafana" });
@@ -109,6 +114,7 @@ try {
   await portRow.getByRole("button", { name: "Release 8100/tcp on myserver" }).click();
   await expect(page.locator("#ports-empty")).toBeVisible();
   assert.equal((await tool("ports", {})).claims.length, 0);
+  await page.locator("#server-dialog [data-close]").click();
 
   // Open the app in a tab; its page talks to its backend through the sandbox.
   await page.locator(".app-card", { hasText: "Team notes" }).click();
@@ -165,7 +171,7 @@ try {
       const r = el.getBoundingClientRect();
       return el.getAnimations().length === 0 && r.top === 0 && r.left === 0 && r.width === innerWidth && r.height === innerHeight;
     });
-  await page.locator(`#panel-${id}`).getByRole("button", { name: "⤢ Focus" }).click();
+  await page.locator(`#panel-${id}`).getByRole("button", { name: "Focus" }).click();
   await expect(page).toHaveURL(`${base}/apps/${id}?focus`);
   await expect.poll(fillsWindow).toBe(true);
   await expect(page.locator("#focus-bar")).toBeVisible();
@@ -178,10 +184,10 @@ try {
   await expect(page.locator("#focus-bar")).toBeHidden();
   await expect.poll(() => wrap.evaluate((el) => el.getAnimations().length === 0 && !el.classList.contains("unfocusing"))).toBe(true);
   assert.equal(await page.locator(".hub-bar").evaluate((el) => el.inert), false);
-  await page.locator(`#panel-${id}`).getByRole("button", { name: "⤢ Focus" }).click();
+  await page.locator(`#panel-${id}`).getByRole("button", { name: "Focus" }).click();
   await page.getByRole("button", { name: "Leave focus" }).click();
   await expect(page).toHaveURL(`${base}/apps/${id}`);
-  await page.locator(`#panel-${id}`).getByRole("button", { name: "⤢ Focus" }).click();
+  await page.locator(`#panel-${id}`).getByRole("button", { name: "Focus" }).click();
   await page.goBack();
   await expect(page).toHaveURL(`${base}/apps/${id}`);
   await expect(page.locator("#focus-bar")).toBeHidden();
@@ -202,7 +208,15 @@ try {
 
   // Versions: roll back to version 1, whose heading is plain "Notes".
   const panel = page.locator(`#panel-${id}`);
-  await panel.getByRole("button", { name: "Versions" }).click();
+  // Retried: the menu opens over the app, and a click right after can still land on the frame
+  // under it.
+  const fromMenu = (name) =>
+    expect(async () => {
+      if (await panel.locator(".menu").isHidden()) await panel.getByRole("button", { name: "More" }).click();
+      await panel.locator(".menu").getByRole("button", { name }).click({ timeout: 2000 });
+      await expect(panel.locator(".menu")).toBeHidden({ timeout: 500 });
+    }).toPass({ timeout: 15000 });
+  await fromMenu("Versions");
   await expect(panel.locator(".version.is-live")).toContainText("v2");
   await expect(panel.locator(".drawer-body")).toContainText("Files are kept for the newest 20 versions that built, the live one and versions links pin. The oldest you can roll back to is v1.");
   await panel.locator(".version", { hasText: "v1" }).getByRole("button", { name: "Roll back to this" }).click();
@@ -218,7 +232,7 @@ try {
   await expect(frame.getByRole("heading", { name: /Hello notes/ })).toBeVisible();
 
   // Logs: the backend's own output.
-  await panel.getByRole("button", { name: /^Logs/ }).click();
+  await fromMenu(/^Logs/);
   await expect(panel.locator(".console").first()).toContainText("notes listening");
   await page.screenshot({ path: "test-results/apps-logs.png" });
   // The backend did not change since version 1, so neither version rebuilt it.
@@ -228,7 +242,7 @@ try {
   assert.match(withLogs.contents["src/App.tsx"], /Hello notes/);
 
   // Settings: a secret reaches the backend's environment and is never shown again.
-  await panel.getByRole("button", { name: "Settings" }).click();
+  await fromMenu("Settings");
   await panel.getByLabel("Variable name").fill("API_TOKEN");
   await panel.getByLabel("Value").fill("s3cret");
   await panel.getByRole("button", { name: "Set", exact: true }).click();
@@ -327,6 +341,7 @@ try {
   assert.deepEqual(await seeThroughScrollers(page), [], "see-through scrollers in an app's tab");
   await page.getByRole("tab", { name: "Apps" }).click();
   await page.screenshot({ path: "test-results/apps-home-mobile.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 240 });
   assert.ok(await page.locator("#home").evaluate((el) => el.scrollHeight > el.clientHeight), "the apps home scrolls");
   assert.deepEqual(await seeThroughScrollers(page), [], "see-through scrollers on the apps home");
   await page.setViewportSize({ width: 1440, height: 920 });
@@ -346,11 +361,11 @@ try {
 
   // The artifacts workspace lives on at /artifacts, a click away.
   await page.getByRole("link", { name: "Artifacts", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "A home for things you make." })).toBeVisible();
+  await expect(page.locator("#library")).toBeVisible();
   // The same switch, in the same corner beside the logo, goes back to Apps.
   await expect(page.locator('.mode-switch a[aria-current="page"]')).toHaveText("Artifacts");
   await page.getByRole("link", { name: "Apps", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Apps that run." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
 
   // Close the tab, delete with confirmation.
   await page.getByRole("button", { name: "Close Team notes" }).click();

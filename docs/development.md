@@ -108,6 +108,10 @@ npm run build
 npx playwright install chromium
 npm run test:browser
 
+# The library and the apps page on a store with a history: days, projects, release stacks,
+# what is new, the public link switch, narrow windows, quiet apps folding away
+npm run test:library
+
 # The apps hub in a browser: MCP deploys, tabs, a sandboxed page calling its Go backend,
 # rollback, live-deploy notices, logs, secrets, public links
 npm run test:apps

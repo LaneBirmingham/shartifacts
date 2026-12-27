@@ -1,0 +1,104 @@
+/* The menus behind ⋯ and Share, shared by the artifacts workspace and the apps page. */
+.menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.sidebar-menu,
+.menu {
+  position: absolute;
+  z-index: 15;
+  padding: 6px;
+  background: var(--canvas);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 10px 34px rgb(20 20 19 / 18%);
+  color: var(--ink);
+}
+.menu {
+  top: calc(100% + 6px);
+  right: 0;
+  width: 248px;
+}
+.menu > button > span:first-child {
+  flex: 1;
+}
+.sidebar-menu > button,
+.menu > button,
+.menu > .button {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 0;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+.sidebar-menu > button:hover,
+.menu > button:hover,
+.menu > .button:hover {
+  background: var(--surface-card);
+}
+.sidebar-menu hr,
+.menu hr {
+  margin: 6px 4px;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+
+/* Theme: one chip per palette (theme.js fills it), its swatch the palette's primary. The
+   swatches are here because the page's CSP refuses inline styles. */
+.palette-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 4px 0;
+  padding: 6px;
+  border-top: 1px solid var(--hairline);
+  font-size: 14px;
+}
+.palette-picker > div {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.palette-picker [data-palette-choice] {
+  width: auto;
+  min-height: 0;
+  gap: 5px;
+  padding: 3px 8px 3px 5px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  color: var(--body);
+  font-size: 12px;
+}
+.palette-picker [data-palette-choice][aria-pressed="true"] {
+  border-color: var(--primary);
+  color: var(--ink);
+}
+.palette-picker button i {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+}
+[data-palette-choice="terracotta"] i {
+  background: #b5523b;
+}
+[data-palette-choice="harbour"] i {
+  background: #2c5d8f;
+}
+[data-palette-choice="sage"] i {
+  background: #4a7a60;
+}
+@media (max-width: 900px) {
+  .sidebar-menu > button,
+  .menu > button,
+  .menu > .button { padding-block: 10px; }
+}

@@ -54,7 +54,7 @@
         b.title = label;
         b.setAttribute("aria-label", label);
       } else {
-        b.textContent = state.enabled ? "⚿ Sign-in & tokens" : "⚿ Set a password";
+        b.textContent = state.enabled ? "Sign-in & tokens" : "Set a password";
       }
     }
   }

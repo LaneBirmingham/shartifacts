@@ -6,6 +6,7 @@
     "build": "node scripts/build.mjs",
     "test:browser": "node scripts/browser-test.mjs",
     "test:docker": "node scripts/docker-test.mjs",
+    "test:library": "node scripts/library-test.mjs",
     "test:runtime": "node scripts/runtime-test.mjs",
     "test:apps": "node scripts/apps-test.mjs",
     "test:docker-apps": "node scripts/docker-apps-test.mjs"

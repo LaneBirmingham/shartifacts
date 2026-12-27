@@ -68,17 +68,32 @@ async function frameInteractive() {
     })
     .toBe(true);
 }
-// An open artifact fills the workspace under its toolbar; ⓘ opens its details, versions and
-// actions in a panel beside it.
-async function details() {
-  if ((await page.locator("#toggle-details").getAttribute("aria-expanded")) !== "true")
-    await page.locator("#toggle-details").click();
+// An open artifact fills the window under its toolbar. Everything but Share is behind ⋯.
+async function more(id) {
+  // Retried: the menu opens over the preview, and a click right after can still land on the
+  // frame under it (as in frameInteractive).
+  await expect(async () => {
+    if (await page.locator("#more-menu").isHidden()) await page.locator("#more-toggle").click();
+    await page.locator(id).click({ timeout: 2000 });
+    await expect(page.locator("#more-menu")).toBeHidden({ timeout: 500 });
+  }).toPass({ timeout: 15000 });
 }
-// The view switch is in the toolbar, or at the top of the details panel on a phone.
+async function details() {
+  if (await page.locator("#about").isHidden()) await more("#toggle-details");
+}
+// The view switch shows once the source does.
 async function view(name) {
   const button = page.locator(`button[data-view="${name}"]`);
-  if (!(await button.isVisible())) await details();
+  if (!(await button.isVisible())) await more("#view-source");
   await button.click();
+}
+// The library steps aside for an open artifact: a toggle brings it back on a wide screen,
+// and on a narrow one it is the page behind the back arrow.
+async function showLibrary() {
+  if (await page.locator("#sidebar").isVisible()) return;
+  const back = page.locator(".back-link");
+  await ((await back.isVisible()) ? back : page.locator("#toggle-library")).click();
+  await expect(page.locator("#sidebar")).toBeVisible();
 }
 // Editing starts from the Source pane.
 async function editSource() {
@@ -106,24 +121,32 @@ function seeThroughScrollers() {
       .map((el) => el.id || el.className);
   });
 }
-// Media, agents and sign-in live in the menu at the foot of the sidebar.
+// Media, agents and sign-in live in the library's menu.
+// Opens the library's menu. Retried like more(): the sidebar has just moved the preview
+// aside, and a click right after can still land on the frame that was there.
+async function openSidebarMenu() {
+  await expect(async () => {
+    if (await page.locator("#sidebar-menu").isHidden()) await page.locator("#toggle-sidebar-menu").click();
+    await expect(page.locator("#sidebar-menu")).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 15000 });
+}
 async function sidebarMenu(name) {
-  if ((await page.locator("#toggle-sidebar-menu").getAttribute("aria-expanded")) !== "true")
-    await page.locator("#toggle-sidebar-menu").click();
+  await showLibrary();
+  await openSidebarMenu();
   await page.locator("#sidebar-menu").getByRole("button", { name }).click();
   await expect(page.locator("#sidebar-menu")).toBeHidden();
 }
 async function immersive(native = true) {
   const view = await page.locator("#panes").getAttribute("data-view");
   const source = await page.locator("#preview").getAttribute("src");
-  await page.locator("#fullscreen").click();
+  await more("#fullscreen");
   await expect(page.locator("body")).toHaveClass(/immersive/);
   await expect.poll(() => page.locator("#preview").evaluate(el => {
     const r = el.getBoundingClientRect();
     return r.x === 0 && r.y === 0 && Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1;
   })).toBe(true);
   await expect(page.locator("#exit-fullscreen")).toBeVisible();
-  const kind = (await page.locator("#type-label").textContent()).split(" ")[0].toLowerCase();
+  const kind = (await page.locator("#prop-kind").textContent()).split(" ")[0].toLowerCase();
   await page.screenshot({ path: `test-results/fullscreen-${kind}-${page.viewportSize().width}-${native ? "native" : "fallback"}.png` });
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id ?? null))
     .toBe(native ? "panes" : null);
@@ -131,7 +154,7 @@ async function immersive(native = true) {
   await expect(page.locator("body")).not.toHaveClass(/immersive/);
   await expect(page.locator("#panes")).toHaveAttribute("data-view", view);
   await expect(page.locator("#preview")).toHaveAttribute("src", source);
-  await expect(page.locator("#fullscreen")).toBeFocused();
+  await expect(page.locator("#more-toggle")).toBeFocused();
 }
 try {
   await start();
@@ -151,7 +174,7 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(base + "/artifacts");
   await expect(
-    page.getByRole("heading", { name: "A home for things you make." }),
+    page.getByRole("heading", { name: "Nothing here yet." }),
   ).toBeVisible();
   // Installed from the menu, the workspace should open as its own app rather than in a
   // browser window with a toolbar over it: that needs a manifest with the fields and icons
@@ -216,6 +239,7 @@ try {
   await expect(
     frame.getByRole("button", { name: "Clicked", exact: true }),
   ).toBeVisible();
+  await view("split");
   await page
     .getByRole("combobox", { name: "Artifact version", exact: true })
     .selectOption("1");
@@ -358,18 +382,18 @@ try {
   );
   // Theme: another palette restyles the workspace, survives a reload and leaves the
   // artifact on the default one.
-  await page.locator("#toggle-sidebar-menu").click();
+  await showLibrary();
+  await openSidebarMenu();
   await page.locator('[data-palette-choice="harbour"]').click();
   await expect(page.locator("#sidebar-menu")).toBeVisible();
   await expect(page.locator("#share-toggle")).toHaveCSS("background-color", "rgb(44, 93, 143)");
   await expect(frame.locator(".primary")).toHaveCSS("background-color", "rgb(181, 82, 59)");
   await page.goto(base + "/a/" + styledArtifact.id);
   await expect(page.locator("#share-toggle")).toHaveCSS("background-color", "rgb(44, 93, 143)");
-  await page.locator("#toggle-sidebar-menu").click();
+  await openSidebarMenu();
   await expect(page.locator('[data-palette-choice="harbour"]')).toHaveAttribute("aria-pressed", "true");
   await page.locator('[data-palette-choice="terracotta"]').click();
   await expect(page.locator("#share-toggle")).toHaveCSS("background-color", "rgb(181, 82, 59)");
-  await page.keyboard.press("Escape");
   // Dark mode: the light/dark switch reaches the artifact live (data-scheme), the design
   // system's tokens follow it, terracotta fills keep their hue, and a reload paints the
   // preview dark from the start (the cookie). Switching back restores light.
@@ -381,6 +405,8 @@ try {
   await page.reload();
   await expect(frame.locator("html")).toHaveAttribute("data-scheme", "dark");
   await expect(frame.locator("body")).toHaveCSS("background-color", "rgb(28, 26, 25)");
+  // The library was left showing beside the artifact, and the reload kept it.
+  await openSidebarMenu();
   await page.locator("[data-theme-toggle]:visible").first().click();
   await expect(frame.locator("html")).toHaveAttribute("data-scheme", "light");
   await expect(frame.locator("body")).toHaveCSS("background-color", "rgb(249, 248, 246)");
@@ -513,7 +539,7 @@ try {
     fullPage: true,
   });
   // The browser uploader accepts a real image and exposes reusable embed markup.
-  await sidebarMenu("＋ Media library");
+  await sidebarMenu("Media library");
   await page.locator("#media-file").setInputFiles({
     name: "pixel.png",
     mimeType: "image/png",
@@ -544,7 +570,7 @@ try {
   const stray = await (
     await fetch(base + "/api/media?name=stray.csv", { method: "POST", headers: { "Content-Type": "text/csv" }, body: "a,b\n1,2\n" })
   ).json();
-  await sidebarMenu("＋ Media library");
+  await sidebarMenu("Media library");
   await page.locator("#media-unused").click();
   await expect(page.locator("#media-unused")).toHaveText("Show all files");
   await expect(page.locator("#media-list")).toContainText("stray.csv");
@@ -732,11 +758,11 @@ try {
   await immersive(false);
   await page.evaluate(() => { document.querySelector("#panes").requestFullscreen = () => Promise.reject(new Error("Denied")); });
   await immersive(false);
-  await page.locator("#fullscreen").click();
+  await more("#fullscreen");
   await page.keyboard.press("Escape");
   await expect(page.locator("body")).not.toHaveClass(/immersive/);
   await page.evaluate(() => { delete document.querySelector("#panes").requestFullscreen; });
-  await page.locator("#fullscreen").click();
+  await more("#fullscreen");
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe("panes");
   await page.evaluate(() => document.exitFullscreen());
   await expect(page.locator("body")).not.toHaveClass(/immersive/);
@@ -756,24 +782,40 @@ try {
     };
     await checkControls();
     assert.ok(await page.locator("#preview").evaluate(el => el.getBoundingClientRect().height / innerHeight > 0.85), `preview fills the workspace at ${width}`);
-    // The title stays in the toolbar until a phone needs the room for the buttons.
-    await expect(page.locator("#artifact-name")).toBeVisible({ visible: width > 480 });
+    await expect(page.locator("#artifact-name")).toBeVisible();
     await expect(page.locator("#info-panel")).toBeHidden();
-    await page.locator("#toggle-details").click();
+    await page.locator("#more-toggle").click();
+    await checkControls();
+    await details();
     await expect(page.locator("#about")).toBeVisible();
+    await checkControls();
+    await page.locator("#close-panel").click();
+    await expect(page.locator("#info-panel")).toBeHidden();
+    await page.locator("#share-toggle").click();
+    await expect(page.locator("#share-public")).toBeVisible();
+    await checkControls();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#share-toggle")).toBeFocused();
+    await more("#view-source");
     await expect(page.locator("button[data-view=changes]")).toBeVisible();
     await checkControls();
-    await page.locator("#toggle-details").click();
-    await expect(page.locator("#info-panel")).toBeHidden();
-    await page.locator("#comments-link").click();
+    await page.locator('button[data-view="preview"]').click();
+    await more("#comments-link");
     await expect(page.getByRole("textbox", { name: "New comment" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.locator("#comments")).toBeHidden();
+    // Narrow windows show the artifact or the library, never one over the other.
+    await expect(page.locator("#toggle-library")).toBeVisible({ visible: width > 900 });
     if (width <= 900) {
-      await page.locator("#toggle-library").click();
+      await expect(page.locator("#sidebar")).toBeHidden();
+      await page.locator(".back-link").click();
+      await expect(page).toHaveURL(base + "/artifacts");
       await expect(page.locator("#search")).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(page.locator("#toggle-library")).toBeFocused();
+      await expect(page.locator(".workspace")).toBeHidden();
+      await expect(page.locator("#project-chips")).toBeAttached();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `the library overflows at ${width}`);
+      await page.goBack();
+      await expect(page.locator("#artifact-name")).toBeVisible();
     }
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -799,7 +841,7 @@ try {
   );
   assert.ok(!(await api("/api/artifacts")).some((a) => a.title === "BAD"));
   // Import form, search, duplicate, delete, and mobile layout.
-  // Agents make most artifacts; making one by hand is in the menu at the foot of the sidebar.
+  // Agents make most artifacts; making one by hand is in the library's menu.
   await sidebarMenu(/New artifact/);
   await page.locator("#import-file").setInputFiles({
     name: "imported.md",
@@ -817,6 +859,7 @@ try {
     .click();
   await expect(page.locator("#artifact-name")).toHaveText("imported (copy)");
   const search = page.getByRole("searchbox", { name: "Search artifacts" });
+  await showLibrary();
   await search.fill("imported");
   await expect(page.locator("#library .library-item")).toHaveCount(2);
   await search.fill("");
@@ -835,19 +878,18 @@ try {
   await search.fill("");
   // Tags and filter menus stay folded away until asked for, so the library keeps the room.
   await expect(page.locator("#filters")).toBeHidden();
-  await page.locator("#toggle-filters").click();
+  await sidebarMenu("Filter by type, date or tag");
   await page.locator("#tag-chips button", { hasText: "#finance" }).click();
-  await expect(page.locator("#library-label")).toHaveText("RESULTS");
-  await expect(page.locator("#filter-count")).toHaveText("1");
+  await expect(page.locator("#library-label")).toHaveText("Results");
   await expect(page.locator("#library .library-item")).toHaveCount(2);
   await page.locator("#has").selectOption("table");
   await expect(page.locator("#library .library-item")).toHaveCount(1);
   await expect(page.locator("#library .library-item")).toContainText("Household budget");
   await page.locator("#has").selectOption("");
   await page.locator("#tag-chips button", { hasText: "#finance" }).click();
-  await expect(page.locator("#library-label")).toHaveText("THE LIBRARY");
-  await expect(page.locator("#filter-count")).toBeHidden();
-  await page.locator("#toggle-filters").click();
+  // At rest the list needs no heading: its days are headings enough.
+  await expect(page.locator("#library-heading")).toBeHidden();
+  await sidebarMenu("Filter by type, date or tag");
   await expect(page.locator("#filters")).toBeHidden();
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press("/");
@@ -872,7 +914,7 @@ try {
   // With the filters folded away, what filters the library shows as chips that remove it.
   await page.locator("#active-filters").getByRole("button", { name: "Remove filter #finance" }).click();
   await expect(page.locator("#active-filters")).toBeHidden();
-  await expect(page.locator("#library-label")).toHaveText("THE LIBRARY");
+  await expect(page.locator("#library-heading")).toBeHidden();
   // Select mode archives several at once; the archive lists, searches, restores and
   // permanently deletes them, and an archived artifact opens with a notice saying so.
   const scratch = [];
@@ -881,7 +923,7 @@ try {
   await page.reload();
   const libraryTitles = page.locator("#library .library-item strong");
   await expect(libraryTitles.filter({ hasText: "Scratch" })).toHaveCount(2);
-  await page.locator("#toggle-select").click();
+  await sidebarMenu("Select several");
   await expect(page.locator("#bulk-archive")).toBeDisabled();
   await page.locator("#library .library-item", { hasText: "Scratch two" }).click();
   await page.locator("#library .library-item", { hasText: "Scratch one" }).click();
@@ -890,9 +932,9 @@ try {
   await expect(page.locator("#toast")).toContainText("Archived 2 artifacts");
   await expect(libraryTitles.filter({ hasText: "Scratch" })).toHaveCount(0);
   assert.ok(!(await api("/api/artifacts")).some((a) => a.title.startsWith("Scratch")));
-  await page.locator("#toggle-select").click();
-  await page.locator("#toggle-archive").click();
-  await expect(page.locator("#library-label")).toHaveText("ARCHIVE");
+  await page.locator("#end-select").click();
+  await sidebarMenu("Archive");
+  await expect(page.locator("#library-label")).toHaveText("Archive");
   await expect(libraryTitles).toHaveText(["Scratch one", "Scratch two"]);
   await search.fill(`"scratch two"`);
   await expect(libraryTitles).toHaveText(["Scratch two"]);
@@ -902,16 +944,16 @@ try {
   await page.getByRole("button", { name: "Restore to library" }).click();
   await expect(page.locator("#archived-notice")).toBeHidden();
   await expect(libraryTitles).toHaveText(["Scratch two"]);
-  await page.locator("#toggle-select").click();
+  await sidebarMenu("Select several");
   await page.locator("#bulk-all").click();
   page.once("dialog", (d) => d.accept());
   await page.locator("#bulk-delete").click();
   await expect(page.locator("#toast")).toContainText("Deleted 1 artifact");
   await expect(page.locator("#library .empty-library")).toContainText("Nothing archived");
   assert.equal((await fetch(`${base}/api/artifacts/${scratch[1]}`)).status, 404);
-  await page.locator("#toggle-select").click();
-  await page.locator("#toggle-archive").click();
-  await expect(page.locator("#library-label")).toHaveText("THE LIBRARY");
+  await page.locator("#end-select").click();
+  await page.locator("#leave-archive").click();
+  await expect(page.locator("#library-heading")).toBeHidden();
   await expect(libraryTitles.filter({ hasText: "Scratch one" })).toHaveCount(1);
   // Bulk delete refuses what is still in the library.
   assert.equal((await api("/api/artifacts/bulk", { op: "delete", ids: [scratch[0]] })).failed[0].id, scratch[0]);
@@ -952,8 +994,7 @@ try {
       .getByRole("button", { name: "Discard draft", exact: true })
       .click();
   }
-  await page.locator("#toggle-library").click();
-  await sidebarMenu("＋ Media library");
+  await sidebarMenu("Media library");
   await expect(page.locator("#media-list")).toContainText("video/webm");
   assert.equal(
     await page.evaluate(
@@ -968,15 +1009,13 @@ try {
     fullPage: true,
   });
   await page.locator("#media-dialog [data-close]").click();
-  await page.locator("#close-library").click();
+  await page.goto(copyURL);
   await details();
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Delete artifact & history" }).click();
-  await expect(
-    page.getByRole("heading", { name: "A home for things you make." }),
-  ).toBeVisible();
-  await page.locator("#toggle-library").click();
-  await sidebarMenu("⌁ Connect an agent");
+  await expect(page).toHaveURL(base + "/artifacts");
+  await expect(page.locator("#library .library-item").first()).toBeVisible();
+  await sidebarMenu("Connect an agent");
   await expect(page.locator("#connect-dialog input[readonly]")).toHaveValue(base + "/mcp");
   await expect(page.locator("#connect-dialog")).toContainText(`claude mcp add --transport http --scope user shartifacts ${base}/mcp`);
   await page.locator("#connect-dialog [data-close]").click();
@@ -1128,22 +1167,24 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   await viewer.close();
   // Comments: a quoted note, an agent's reply over MCP, then resolving the thread.
   await page.goto(base + "/a/" + tool.id);
-  await page.locator("#comments-link").click();
+  await more("#comments-link");
   await page.getByRole("textbox", { name: "New comment" }).fill("Show a running total.");
   await page.getByRole("button", { name: "Comment", exact: true }).click();
-  await expect(page.locator("#comments-link")).toHaveText("Comments · 1");
+  await expect(page.locator("#comments-link .count")).toHaveText("1");
+  await expect(page.locator("#more-toggle")).toHaveClass(/has-comments/);
   const threads = await client.callTool({ name: "artifact_comments", arguments: { id: tool.id, op: "list" } });
   const thread = threads.structuredContent.threads[0];
   assert.equal(thread.body, "Show a running total.");
   await client.callTool({ name: "artifact_comments", arguments: { id: tool.id, op: "add", parent: thread.id, body: "Added in v3." } });
   await expect(page.locator(".thread .comment").nth(1)).toContainText("Added in v3.");
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
-  await expect(page.locator("#comments-link")).toHaveText("Comments");
+  await expect(page.locator("#comments-link .count")).toHaveText("0");
+  await expect(page.locator("#more-toggle")).not.toHaveClass(/has-comments/);
   await page.locator("#close-panel").click();
   // Comments on the preview itself: comment mode picks what is clicked instead of using
   // it, the thread keeps what it points at for agents, and its numbered pin opens it.
   await frameInteractive();
-  await page.locator("#comment-mode").click();
+  await more("#comment-mode");
   await expect(page.locator("#comment-hint")).toBeVisible();
   await frame.locator("#add").click();
   await expect(page.locator("#pointed-label")).toHaveText("On button#add · “Add”");
@@ -1151,7 +1192,8 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   await page.getByRole("button", { name: "Send to agent" }).click();
   const pins = frame.locator("shartifacts-overlay .pin");
   await expect(pins).toHaveText(["1"]);
-  await expect(page.locator("#comments-link")).toHaveText("Comments · 1");
+  await expect(page.locator("#comments-link .count")).toHaveText("1");
+  await expect(page.locator("#more-toggle")).toHaveClass(/has-comments/);
   await expect(frame.locator("#count")).toHaveText("10");
   const pointed = (await client.callTool({ name: "artifact_comments", arguments: { id: tool.id, op: "list" } })).structuredContent.threads[0];
   assert.deepEqual(
@@ -1176,12 +1218,14 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   for (const t of (await client.callTool({ name: "artifact_comments", arguments: { id: tool.id, op: "list" } })).structuredContent.threads)
     await client.callTool({ name: "artifact_comments", arguments: { id: tool.id, op: "resolve", comment_id: t.id } });
   await expect(pins).toHaveCount(0);
-  // Pinning lifts an artifact to the top of the library and the home gallery.
+  // Pinning lifts an artifact to the top of the library, under a heading of its own; the home
+  // page shows the latest.
   await details();
   await page.getByRole("button", { name: "Pin to top of library" }).click();
-  await expect(page.locator("#library .library-item").first()).toContainText("PINNED");
   await page.goto(base + "/artifacts");
-  await expect(page.locator(".gallery-card").first()).toContainText("Storage tool");
+  await expect(page.locator("#library h2.day").first()).toHaveText("Pinned");
+  await expect(page.locator("#library .library-item").first()).toContainText("Storage tool");
+  await expect(page.locator(".gallery-card", { hasText: "Storage tool" })).toBeVisible();
   // Cards carry live thumbnails that read (but never write) the artifact's storage.
   await expect(
     page.frameLocator(`.gallery-thumb iframe[data-id="${tool.id}"]`).locator("#count"),
@@ -1266,7 +1310,7 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   // inside the sandboxed preview as well as from the Share menu.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(base + "/artifacts");
-  await page.locator("#toggle-sidebar-menu").click();
+  await openSidebarMenu();
   await page.locator("#share-file").click();
   await expect(page.locator('#create-form textarea[name="content"]')).toBeHidden();
   const zipBytes = Buffer.from("PK\x03\x04 pretend archive");
@@ -1290,7 +1334,11 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   assert.deepEqual(await downloadFrom(page.locator("#download")), ["bundle.zip", zipBytes.toString("latin1")]);
   // Its page follows the theme, as it changes and when it loads in one.
   const fileTheme = () => fileFrame.locator("body").evaluate((b) => [document.documentElement.dataset.scheme, getComputedStyle(b).backgroundColor]);
-  const toggleTheme = () => page.locator("#sidebar [data-theme-toggle], [data-theme-toggle]").first().click();
+  await showLibrary();
+  const toggleTheme = async () => {
+    await openSidebarMenu();
+    await page.locator("#sidebar-menu [data-theme-toggle]").click();
+  };
   const startTheme = await page.evaluate(() => document.documentElement.dataset.theme);
   await expect.poll(async () => (await fileTheme())[0]).toBe(startTheme);
   await toggleTheme();
@@ -1303,29 +1351,30 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   await expect.poll(async () => (await fileTheme())[0]).toBe(startTheme);
   assert.notEqual((await fileTheme())[1], flippedBg, "the page did not change colour with the theme");
   // Its title can be edited, with the file kept; a new file makes a new version.
-  await page.locator("#toggle-details").click();
+  await page.keyboard.press("Escape");
+  await details();
   await page.locator("#edit-details").click();
   await expect(page.locator("#edit-kind-label")).toBeHidden();
   await page.locator("#edit-title").fill("The bundle");
   await page.locator("#save").click();
   await expect(fileFrame.locator("#file h1")).toHaveText("The bundle");
   await expect(fileFrame.locator("#file p").first()).toContainText("bundle.zip");
-  await page.locator("#toggle-details").click();
+  await details();
   await page.setInputFiles("#replace-file", { name: "bundle-2.zip", mimeType: "application/zip", buffer: Buffer.from("second") });
   await expect(fileFrame.locator("#file p").first()).toContainText("bundle-2.zip");
   // An ordinary artifact opened next has its source back.
   await page.goto(base + "/a/" + longTitle.id);
-  await expect(page.locator('[data-view="source"]')).toBeVisible();
+  await view("source");
   // Sign-in: set a password in the workspace, connect an agent with a token, sign in from
   // another browser, revoke the token and sign out.
   await page.goto(base + "/artifacts");
-  await sidebarMenu("⚿ Set a password");
+  await sidebarMenu("Set a password");
   await page.locator("#signin-dialog input[name=password]").fill("correct horse");
   await page.locator("#signin-dialog input[name=again]").fill("correct horse");
   await page.getByRole("button", { name: "Turn on sign-in" }).click();
   await expect(page.locator("#signin-title")).toHaveText("Sign-in is on.");
   await page.locator("#signin-dialog [data-close]").click();
-  await expect(page.locator("#signin")).toHaveText("⚿ Sign-in & tokens");
+  await expect(page.locator("#signin")).toHaveText("Sign-in & tokens");
   assert.equal((await fetch(base + "/api/artifacts")).status, 401, "the API without sign-in");
   // This browser stays signed in, and previews still load their media, which they request
   // cross-site without the cookie.
@@ -1334,7 +1383,7 @@ export default function Sales(){ const [total, setTotal] = useState('…');
     .poll(() => frame.locator("#movie").evaluate((v) => v.readyState))
     .toBeGreaterThanOrEqual(2);
   // Connect an agent makes a token and puts it in the commands.
-  await sidebarMenu("⌁ Connect an agent");
+  await sidebarMenu("Connect an agent");
   await page.locator("#connect-dialog").getByRole("button", { name: "Make a token" }).click();
   await expect(page.locator("#connect-dialog pre").first()).toContainText("--header \"Authorization: Bearer shx_");
   const token = (await page.locator("#connect-dialog pre").first().textContent()).match(/Bearer (shx_[\w-]+)/)[1];
@@ -1365,7 +1414,8 @@ export default function Sales(){ const [total, setTotal] = useState('…');
   await other.close();
   // Revoking the token refuses the agent from its next request.
   await page.goto(base + "/");
-  await page.locator("[data-signin]").click();
+  await page.locator("#hub-more").click();
+  await page.locator("#hub-menu [data-signin]").click();
   const listed = page.locator("#signin-dialog .token-list li", { hasText: "Claude Code" });
   await expect(listed).toContainText("last used");
   await page.screenshot({ path: "test-results/signin.png" });
