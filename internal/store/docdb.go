@@ -180,9 +180,9 @@ func (s *Store) dbPath(id string) string { return filepath.Join(s.dir, "db", id+
 
 // openDB loads an artifact's database and its rules. s.dbMu is held.
 func (s *Store) openDB(artifact string) (*docDB, []dbRule, error) {
-	s.mu.Lock()
+	s.mu.RLock()
 	a, ok := s.items[artifact]
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if !ok {
 		return nil, nil, ErrNotFound
 	}
@@ -644,6 +644,10 @@ func (s *Store) dropDB(id string) error {
 // Changes are announced to whoever listens (the server's live event hub).
 type ChangeFunc func(artifact, kind, detail string)
 
+// WorkspaceChangeFunc receives workspace-wide updates (pins, apps, ports) so connected
+// browsers refresh immediately instead of waiting on a poll interval.
+type WorkspaceChangeFunc func(scope, id, kind, detail string)
+
 var changeMu sync.Mutex
 
 // OnChange registers the listener for document, version, comment and asset changes.
@@ -653,11 +657,27 @@ func (s *Store) OnChange(f ChangeFunc) {
 	changeMu.Unlock()
 }
 
+// OnWorkspaceChange registers the listener for workspace-level updates (pins, apps, ports).
+func (s *Store) OnWorkspaceChange(f WorkspaceChangeFunc) {
+	changeMu.Lock()
+	s.onWorkspaceChange = f
+	changeMu.Unlock()
+}
+
 func (s *Store) changed(artifact, kind, detail string) {
 	changeMu.Lock()
 	f := s.onChange
 	changeMu.Unlock()
 	if f != nil {
 		f(artifact, kind, detail)
+	}
+}
+
+func (s *Store) workspaceChanged(scope, id, kind, detail string) {
+	changeMu.Lock()
+	f := s.onWorkspaceChange
+	changeMu.Unlock()
+	if f != nil {
+		f(scope, id, kind, detail)
 	}
 }

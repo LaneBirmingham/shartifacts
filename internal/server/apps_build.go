@@ -3,9 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -150,18 +153,6 @@ func (s *Server) buildDeployment(ctx context.Context, id string, d store.Deploym
 	if site.Root != "" && !site.Frontend {
 		return fail(fmt.Sprintf("frontend.root is %q but %s/index.html does not exist", site.Root, site.Root))
 	}
-	if site.Frontend {
-		built, warnings, err := buildFrontend(src, site, filepath.Join(out, "public"))
-		d.Warnings = append(d.Warnings, warnings...)
-		if err != nil {
-			return fail(err.Error())
-		}
-		if built > 0 {
-			fmt.Fprintf(&log, "frontend: bundled %d page entr%s with esbuild\n", built, map[bool]string{true: "y", false: "ies"}[built == 1])
-		} else {
-			log.WriteString("frontend: static files, served as deployed\n")
-		}
-	}
 	req, warnings := backendBuild(src, m)
 	if req.Kind == "rust" && m.Backend.Rust == "" && site.Frontend {
 		// Before shartifacts built Rust, a frontend with a crate beside it deployed as a
@@ -189,19 +180,79 @@ func (s *Server) buildDeployment(ctx context.Context, id string, d store.Deploym
 		return fail(err.Error())
 	}
 	d.Frontend, d.Network = site.Frontend, m.Backend.Network && req.Kind != ""
+
+	// Build frontend and backend concurrently when both are present: they write to disjoint
+	// paths under out/ (out/public vs out/server).
+	type feOutcome struct {
+		built    int
+		reused   int
+		warnings []string
+		err      error
+	}
+	var feCh chan feOutcome
+	if site.Frontend {
+		feCh = make(chan feOutcome, 1)
+		prevOut := ""
+		if d.Version > 1 {
+			prevOut = s.Store.AppBuildDir(id, d.Version-1)
+		}
+		go func() {
+			if built, ok := reuseFrontend(src, site, prevOut, out); ok {
+				feCh <- feOutcome{built: built, reused: d.Version - 1}
+				return
+			}
+			built, feWarnings, extra, err := buildFrontend(src, site, filepath.Join(out, "public"))
+			if err == nil {
+				writeFrontendInputs(src, site, extra, built, out)
+			}
+			feCh <- feOutcome{built: built, warnings: feWarnings, err: err}
+		}()
+	}
+
+	var beLog string
+	var beWarnings []string
+	var beErr string
 	if req.Kind != "" {
 		res := s.Runtime.Build(ctx, req)
-		log.WriteString(res.Log)
-		d.Warnings = append(d.Warnings, res.Warnings...)
+		beLog = res.Log
+		beWarnings = res.Warnings
 		if !res.OK {
-			return fail(res.Error)
+			beErr = res.Error
+		} else {
+			d.Backend = req.Kind
+			if err := s.Runtime.Start(ctx, id, d.Version); err != nil {
+				s.Runtime.Stop(context.Background(), id, d.Version)
+				beErr = "the backend built but did not start: " + err.Error()
+			} else {
+				beLog += "backend: started and listening\n"
+			}
 		}
-		d.Backend = req.Kind
-		if err := s.Runtime.Start(ctx, id, d.Version); err != nil {
-			s.Runtime.Stop(context.Background(), id, d.Version)
-			return fail("the backend built but did not start: " + err.Error())
+	}
+
+	if feCh != nil {
+		fe := <-feCh
+		d.Warnings = append(d.Warnings, fe.warnings...)
+		if fe.err != nil {
+			if req.Kind != "" && beErr == "" {
+				s.Runtime.Stop(context.Background(), id, d.Version)
+			}
+			return fail(fe.err.Error())
 		}
-		log.WriteString("backend: started and listening\n")
+		switch {
+		case fe.reused > 0 && fe.built > 0:
+			fmt.Fprintf(&log, "frontend: unchanged (kept version %d's %d bundled entr%s)\n", fe.reused, fe.built, map[bool]string{true: "y", false: "ies"}[fe.built == 1])
+		case fe.built > 0:
+			fmt.Fprintf(&log, "frontend: bundled %d page entr%s with esbuild\n", fe.built, map[bool]string{true: "y", false: "ies"}[fe.built == 1])
+		default:
+			log.WriteString("frontend: static files, served as deployed\n")
+		}
+	}
+	if req.Kind != "" {
+		log.WriteString(beLog)
+		d.Warnings = append(d.Warnings, beWarnings...)
+		if beErr != "" {
+			return fail(beErr)
+		}
 	}
 	d.Status = store.StatusReady
 	d.Log = log.String()
@@ -250,10 +301,121 @@ var (
 	rustBinName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`)
 )
 
+const frontendInputsFile = "frontend-inputs"
+
+type frontendInputsRecord struct {
+	Hash  string   `json:"hash"`
+	Built int      `json:"built"`
+	Extra []string `json:"extra,omitempty"`
+}
+
+// frontendFingerprint hashes everything buildFrontend reads: site.Root, site.SPA, all
+// non-serverOnly files under rootDir outside public/, plus any extra public/ files an
+// esbuild entry imported.
+func frontendFingerprint(src string, site appSite, extra []string) (string, error) {
+	rootDir := filepath.Join(src, filepath.FromSlash(site.Root))
+	extraSet := make(map[string]bool, len(extra))
+	for _, p := range extra {
+		extraSet[p] = true
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "fe\x00%s\x00%v\n", site.Root, site.SPA)
+	err := filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(rootDir, p)
+		rel = filepath.ToSlash(rel)
+		treeRel := path.Join(site.Root, rel)
+		if d.IsDir() {
+			if rel != "." && (serverOnly(treeRel, site) || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(rel, "public/") && !extraSet[rel] && path.Ext(rel) != ".html" && path.Ext(rel) != ".htm" {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.New()
+		_, err = io.Copy(sum, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s\x00%x\n", rel, sum.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeFrontendInputs(src string, site appSite, extra []string, built int, out string) {
+	sort.Strings(extra)
+	hash, err := frontendFingerprint(src, site, extra)
+	if err != nil {
+		return
+	}
+	b, _ := json.Marshal(frontendInputsRecord{Hash: hash, Built: built, Extra: extra})
+	os.WriteFile(filepath.Join(out, frontendInputsFile), b, 0600)
+}
+
+// reuseFrontend hard-links the previous version's out/public when none of the frontend
+// build inputs changed (e.g. backend-only or static public/ deploys).
+func reuseFrontend(src string, site appSite, prevOut, out string) (int, bool) {
+	if prevOut == "" {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join(prevOut, frontendInputsFile))
+	if err != nil {
+		return 0, false
+	}
+	var rec frontendInputsRecord
+	if json.Unmarshal(b, &rec) != nil || rec.Hash == "" {
+		return 0, false
+	}
+	hash, err := frontendFingerprint(src, site, rec.Extra)
+	if err != nil || hash != rec.Hash {
+		return 0, false
+	}
+	prevPub, dstPub := filepath.Join(prevOut, "public"), filepath.Join(out, "public")
+	err = filepath.WalkDir(prevPub, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(prevPub, p)
+		dst := filepath.Join(dstPub, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0700)
+		}
+		if os.Link(p, dst) == nil {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0600)
+	})
+	if err != nil {
+		os.RemoveAll(dstPub)
+		os.MkdirAll(dstPub, 0700)
+		return 0, false
+	}
+	os.WriteFile(filepath.Join(out, frontendInputsFile), b, 0600)
+	return rec.Built, true
+}
+
 // buildFrontend bundles the TypeScript/JSX entries pages load (a Vite-style
 // <script type="module" src="/src/main.tsx">) with esbuild against the vendored libraries,
-// and writes each changed page and the bundles to pub. It returns how many entries it built.
-func buildFrontend(src string, site appSite, pub string) (int, []string, error) {
+// and writes each changed page and the bundles to pub. It returns how many entries it built
+// and any public/ files imported by bundled entries.
+func buildFrontend(src string, site appSite, pub string) (int, []string, []string, error) {
 	rootDir := filepath.Join(src, filepath.FromSlash(site.Root))
 	type page struct {
 		rel  string
@@ -290,9 +452,10 @@ func buildFrontend(src string, site appSite, pub string) (int, []string, error) 
 		return nil
 	})
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	built := map[string]bundle{}
+	extraSet := map[string]bool{}
 	var warnings []string
 	for _, pg := range pages {
 		dir := path.Dir(pg.rel)
@@ -328,12 +491,15 @@ func buildFrontend(src string, site appSite, pub string) (int, []string, error) 
 					return tag
 				}
 				built[entry] = b
+				for _, inp := range b.publicInputs {
+					extraSet[inp] = true
+				}
 			}
 			changed = true
 			return b.tags(relTo(dir, b.js), relTo(dir, b.css))
 		})
 		if buildErr != nil {
-			return 0, warnings, buildErr
+			return 0, warnings, nil, buildErr
 		}
 		if !changed {
 			continue
@@ -350,10 +516,14 @@ func buildFrontend(src string, site appSite, pub string) (int, []string, error) 
 			}
 		}
 		if err := writeFileAll(filepath.Join(pub, filepath.FromSlash(pg.rel)), []byte(html)); err != nil {
-			return 0, warnings, err
+			return 0, warnings, nil, err
 		}
 	}
-	return len(built), warnings, nil
+	extra := make([]string, 0, len(extraSet))
+	for p := range extraSet {
+		extra = append(extra, p)
+	}
+	return len(built), warnings, extra, nil
 }
 
 func mapValues[K comparable, V any](m map[K]V) func(func(V) bool) {
@@ -382,8 +552,9 @@ func relTo(dir, target string) string {
 }
 
 type bundle struct {
-	js, css string
-	libs    []string
+	js, css      string
+	libs         []string
+	publicInputs []string
 }
 
 // tags load the vendored React and libraries the bundle imports, then the bundle, in order.
@@ -415,6 +586,7 @@ func bundleEntry(rootDir, entry, pub string) (bundle, error) {
 		EntryPoints:      []string{filepath.Join(rootDir, filepath.FromSlash(entry))},
 		AbsWorkingDir:    rootDir,
 		Bundle:           true,
+		Metafile:         true,
 		Write:            false,
 		Outdir:           filepath.Join(pub, "_build"),
 		EntryNames:       "[name]-[hash]",
@@ -487,6 +659,19 @@ func bundleEntry(rootDir, entry, pub string) (bundle, error) {
 		out.libs = append(out.libs, lib)
 	}
 	sort.Strings(out.libs)
+	if result.Metafile != "" {
+		var meta struct {
+			Inputs map[string]json.RawMessage `json:"inputs"`
+		}
+		if json.Unmarshal([]byte(result.Metafile), &meta) == nil {
+			for p := range meta.Inputs {
+				p = filepath.ToSlash(p)
+				if strings.HasPrefix(p, "public/") {
+					out.publicInputs = append(out.publicInputs, p)
+				}
+			}
+		}
+	}
 	for _, f := range result.OutputFiles {
 		rel, err := filepath.Rel(pub, f.Path)
 		if err != nil {

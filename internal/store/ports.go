@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -153,16 +154,16 @@ func (s *Store) Ports(host string) ([]PortClaim, error) {
 			return nil, err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.portList(host), nil
 }
 
 // PortHosts names every host with a claim, so agents reuse a machine's name rather than
 // registering it twice under another.
 func (s *Store) PortHosts() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	seen := map[string]bool{}
 	out := []string{}
 	for _, c := range s.ports {
@@ -240,6 +241,7 @@ func (s *Store) ClaimPort(in PortClaim, from int) (PortClaim, bool, error) {
 		}
 		return PortClaim{}, false, err
 	}
+	go s.workspaceChanged("apps", in.Host, "ports", strconv.Itoa(in.Port))
 	return in, !held, nil
 }
 
@@ -274,5 +276,6 @@ func (s *Store) ReleasePort(host string, port int, protocol string) (PortClaim, 
 		s.ports[k] = old
 		return PortClaim{}, false, err
 	}
+	go s.workspaceChanged("apps", host, "ports", strconv.Itoa(port))
 	return old, true, nil
 }

@@ -477,8 +477,12 @@ func (l *Local) spawn(k key) (*proc, error) {
 // waitReady closes p.ready once the backend accepts connections, or it exits or times out.
 func (l *Local) waitReady(p *proc) {
 	deadline := time.After(30 * time.Second)
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
+	addr := "127.0.0.1:" + strconv.Itoa(p.port)
+	// Fast native backends listen within a few milliseconds; start polling quickly and
+	// back off to 50ms for slower startups so deploys do not pay a fixed 50ms wait.
+	delay := 2 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-p.done:
@@ -492,13 +496,15 @@ func (l *Local) waitReady(p *proc) {
 			l.kill(p, "did not start listening")
 			l.mu.Unlock()
 			return
-		case <-tick.C:
-			if c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(p.port), 200*time.Millisecond); err == nil {
+		case <-timer.C:
+			if c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
 				c.Close()
 				p.ring.add("system", "listening")
 				close(p.ready)
 				return
 			}
+			delay = min(delay*2, 50*time.Millisecond)
+			timer.Reset(delay)
 		}
 	}
 }

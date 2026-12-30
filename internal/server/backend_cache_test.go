@@ -9,6 +9,7 @@ import (
 
 	"github.com/LaneBirmingham/shartifacts/internal/codemode"
 	"github.com/LaneBirmingham/shartifacts/internal/runner"
+	"github.com/LaneBirmingham/shartifacts/internal/sandbox"
 )
 
 // The tests that deploy apps each get a fresh store, and with it a fresh apps directory. A
@@ -22,6 +23,13 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// Re-executed by sandbox.Usable / Local.spawn to confine app backends in tests.
+	if len(os.Args) > 1 && os.Args[1] == sandbox.Arg {
+		sandbox.Trampoline()
+	}
+	if len(os.Args) > 1 && os.Args[1] == sandbox.OKArg {
+		return
+	}
 	// Code mode re-executes the binary to run code; in tests the binary is this one.
 	if len(os.Args) > 1 && os.Args[1] == codemode.ChildArg {
 		codemode.Child()

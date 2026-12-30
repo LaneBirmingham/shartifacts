@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -98,8 +97,7 @@ func (s *Server) codeServer(m *mcp.Server, ts *toolset, guide string) *mcp.Serve
 			"A confirmation token (delete_artifact, manage_app delete) cannot be used in the run that got it, nor can a run delete what it archived: return it, ask the person, then confirm in another execute.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in codeInput) (*mcp.CallToolResult, any, error) {
-		d := &dispatcher{server: ts.server}
-		defer d.close()
+		d := &dispatcher{ops: ts.byName}
 		res, err := s.code.Run(ctx, codemode.Job{Code: in.Code, API: "shartifacts", Ops: names}, d.call)
 		return codeResult(res, err)
 	})
@@ -147,14 +145,11 @@ func codeSpec(ts *toolset, guide string) (json.RawMessage, error) {
 	return b.Bytes(), nil
 }
 
-// dispatcher answers one execute's operations. It calls the tool of the same name on the
-// connection's classic server, through an in-process session opened at the first call, so
-// an operation is validated and answered exactly as that tool would be. The runner serves
+// dispatcher answers one execute's operations directly in-process with the same schema
+// validation as tools mode, avoiding pipe and JSON-RPC overhead per call. The runner serves
 // a run's calls one at a time, so it needs no lock.
 type dispatcher struct {
-	server  *mcp.Server
-	client  *mcp.ClientSession
-	session *mcp.ServerSession
+	ops map[string]operation
 	// issued are the confirmation tokens this run was handed, and archived the artifacts
 	// it archived.
 	issued   map[string]bool
@@ -190,25 +185,6 @@ func (t target) names(set map[string]bool) bool {
 	return false
 }
 
-// connect opens the session. Its frames are not capped as the SDK's in-memory transport's
-// are, at 16 MiB: both ends are this process, the code's arguments are already bounded by
-// the sandbox, and a result is as large as the same tool would answer over HTTP.
-func (d *dispatcher) connect(ctx context.Context) error {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-	session, err := d.server.Connect(ctx, &mcp.IOTransport{Reader: serverIn, Writer: serverOut, MaxLineLength: -1}, nil)
-	if err != nil {
-		return err
-	}
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "shartifacts-code-mode", Version: appVersion}, nil).Connect(ctx, &mcp.IOTransport{Reader: clientIn, Writer: clientOut, MaxLineLength: -1}, nil)
-	if err != nil {
-		session.Close()
-		return err
-	}
-	d.session, d.client = session, client
-	return nil
-}
-
 func (d *dispatcher) call(ctx context.Context, op string, args json.RawMessage) (json.RawMessage, error) {
 	var asked target
 	json.Unmarshal(args, &asked)
@@ -218,41 +194,59 @@ func (d *dispatcher) call(ctx context.Context, op string, args json.RawMessage) 
 	if op == "delete_artifact" && asked.names(d.archived) {
 		return nil, errDeleteInRun
 	}
-	if d.client == nil {
-		if err := d.connect(ctx); err != nil {
-			return nil, err
-		}
+	entry, ok := d.ops[op]
+	if !ok {
+		return nil, fmt.Errorf("unknown operation %q", op)
 	}
-	res, err := d.client.CallTool(ctx, &mcp.CallToolParams{Name: op, Arguments: args})
+	res, structured, err := entry.invoke(ctx, args)
 	if err != nil {
-		// The session may be what failed; the run's next call opens a fresh one.
-		d.close()
 		return nil, err
 	}
-	var text strings.Builder
-	for _, c := range res.Content {
-		if t, ok := c.(*mcp.TextContent); ok {
-			if text.Len() > 0 {
-				text.WriteByte('\n')
+	if res != nil && res.IsError {
+		var text strings.Builder
+		for _, c := range res.Content {
+			if t, ok := c.(*mcp.TextContent); ok {
+				if text.Len() > 0 {
+					text.WriteByte('\n')
+				}
+				text.WriteString(t.Text)
 			}
-			text.WriteString(t.Text)
 		}
-	}
-	if res.IsError {
 		return nil, errors.New(text.String())
 	}
-	if res.StructuredContent == nil {
-		// A tool that answers in text, such as get_design_system: the operation resolves to
-		// that text as a string.
-		return json.Marshal(text.String())
-	}
-	// The text is the structured result as the tool marshalled it, fields in their order;
-	// the decoded copy is the fallback.
-	out := json.RawMessage(text.String())
-	if len(res.Content) != 1 || !json.Valid(out) {
-		if out, err = json.Marshal(res.StructuredContent); err != nil {
+	var out json.RawMessage
+	if structured != nil {
+		var buf bytes.Buffer
+		e := json.NewEncoder(&buf)
+		e.SetEscapeHTML(false)
+		if err = e.Encode(structured); err != nil {
 			return nil, err
 		}
+		out = bytes.TrimRight(buf.Bytes(), "\n")
+	} else if res != nil {
+		var text strings.Builder
+		for _, c := range res.Content {
+			if t, ok := c.(*mcp.TextContent); ok {
+				if text.Len() > 0 {
+					text.WriteByte('\n')
+				}
+				text.WriteString(t.Text)
+			}
+		}
+		if res.StructuredContent != nil {
+			out = json.RawMessage(text.String())
+			if len(res.Content) != 1 || !json.Valid(out) {
+				if out, err = json.Marshal(res.StructuredContent); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			// A tool that answers in text, such as get_design_system: the operation resolves to
+			// that text as a string.
+			return json.Marshal(text.String())
+		}
+	} else {
+		return json.RawMessage("null"), nil
 	}
 	var handed struct {
 		Confirm string `json:"confirm"`
@@ -276,16 +270,6 @@ func (d *dispatcher) call(ctx context.Context, op string, args json.RawMessage) 
 		}
 	}
 	return out, nil
-}
-
-func (d *dispatcher) close() {
-	if d.client != nil {
-		d.client.Close()
-	}
-	if d.session != nil {
-		d.session.Close()
-	}
-	d.client, d.session = nil, nil
 }
 
 // codeResult is search's or execute's answer: what the code returned (a string as itself,

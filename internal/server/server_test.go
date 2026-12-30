@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/LaneBirmingham/shartifacts/internal/store"
 )
@@ -408,5 +412,154 @@ func TestMathDetection(t *testing.T) {
 		if hasMath.MatchString(src) != want {
 			t.Fatalf("%q: want %v", src, want)
 		}
+	}
+}
+
+func TestStaticAssetGzipAndRevalidation(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("export const answer = 42;\n", 100)
+	h := (&Server{Store: st, Web: fstest.MapFS{"runtime.js": {Data: []byte(payload)}}}).Handler()
+	r := httptest.NewRequest("GET", "http://127.0.0.1:8080/runtime.js", nil)
+	r.RemoteAddr = "192.168.1.9:1"
+	r.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("ETag") == "" || w.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("gzip static: %d %v", w.Code, w.Header())
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(gz)
+	if string(got) != payload {
+		t.Fatalf("gunzipped mismatch: got %d bytes", len(got))
+	}
+	// If-None-Match returns 304 without body.
+	r2 := httptest.NewRequest("GET", "http://127.0.0.1:8080/runtime.js", nil)
+	r2.RemoteAddr = "192.168.1.9:1"
+	r2.Header.Set("Accept-Encoding", "gzip")
+	r2.Header.Set("If-None-Match", w.Header().Get("ETag"))
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, r2)
+	if w2.Code != 304 || w2.Body.Len() != 0 {
+		t.Fatalf("304 expected: %d len=%d", w2.Code, w2.Body.Len())
+	}
+}
+
+func TestArtifactVersionProjection(t *testing.T) {
+	h := testServer(t)
+	w := request(h, "POST", "/api/artifacts", `{"title":"Doc","kind":"markdown","content":"v1 body"}`)
+	var a store.Artifact
+	json.Unmarshal(w.Body.Bytes(), &a)
+	request(h, "PUT", "/api/artifacts/"+a.ID, `{"content":"v2 body","base_version":1}`)
+	request(h, "PUT", "/api/artifacts/"+a.ID, `{"content":"v3 body","base_version":2}`)
+
+	// Full endpoint still returns all contents.
+	full := request(h, "GET", "/api/artifacts/"+a.ID, "")
+	var fa store.Artifact
+	json.Unmarshal(full.Body.Bytes(), &fa)
+	if len(fa.Revisions) != 3 || fa.Revisions[0].Content != "v1 body" || fa.Revisions[2].Content != "v3 body" {
+		t.Fatalf("full response changed: %+v", fa.Revisions)
+	}
+	// ?version=latest keeps only v3 content and omits v1 and v2.
+	proj := request(h, "GET", "/api/artifacts/"+a.ID+"?version=latest", "")
+	var pa apiArtifact
+	json.Unmarshal(proj.Body.Bytes(), &pa)
+	if len(pa.Revisions) != 3 || !pa.Revisions[0].Omitted || pa.Revisions[0].Content != "" || !pa.Revisions[1].Omitted || pa.Revisions[2].Omitted || pa.Revisions[2].Content != "v3 body" {
+		t.Fatalf("latest projection: %+v", pa.Revisions)
+	}
+	// ?version=1 keeps v1 and v3, omits v2.
+	proj1 := request(h, "GET", "/api/artifacts/"+a.ID+"?version=1", "")
+	var pa1 apiArtifact
+	json.Unmarshal(proj1.Body.Bytes(), &pa1)
+	if pa1.Revisions[0].Omitted || pa1.Revisions[0].Content != "v1 body" || !pa1.Revisions[1].Omitted || pa1.Revisions[2].Omitted || pa1.Revisions[2].Content != "v3 body" {
+		t.Fatalf("v1 projection: %+v", pa1.Revisions)
+	}
+}
+
+func TestWorkspaceEventsStreamAndGuard(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Store: st, Web: fstest.MapFS{"index.html": {Data: []byte("hello")}}, ShareOrigin: "https://share.example.com"}
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	// Share hostname must refuse /api/events.
+	req, _ := http.NewRequest("GET", srv.URL+"/api/events", nil)
+	req.Host = "share.example.com"
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatalf("share host /api/events: %d, want 404", res.StatusCode)
+	}
+	// Unknown scope is refused.
+	res, err = http.Get(srv.URL + "/api/events?scope=unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 400 {
+		t.Fatalf("bad scope: %d, want 400", res.StatusCode)
+	}
+	// Valid stream receives hello and an artifact version push immediately.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ = http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/events?scope=artifacts", nil)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("events headers: %d %v", res.StatusCode, res.Header)
+	}
+	rd := bufio.NewReader(res.Body)
+	hello, err := rd.ReadString('\n')
+	if err != nil || !strings.Contains(hello, `"hello"`) {
+		t.Fatalf("hello: %q %v", hello, err)
+	}
+	a, err := st.Save("", store.Input{Title: "Live", Kind: "html", Content: "<p>hi</p>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("waiting for version event: %v", err)
+		}
+		if strings.Contains(line, a.ID) && strings.Contains(line, `"version"`) {
+			break
+		}
+	}
+}
+
+func TestMarkdownPreviewSplitsHeavyBundles(t *testing.T) {
+	h := testServer(t)
+	// Plain markdown loads marked.js without mermaid.js or highlight.js.
+	w := request(h, "POST", "/api/artifacts", `{"title":"Notes","kind":"markdown","content":"# Hello\n\nJust prose."}`)
+	var plain store.Artifact
+	json.Unmarshal(w.Body.Bytes(), &plain)
+	p := request(h, "GET", "/preview/"+plain.ID, "")
+	body := p.Body.String()
+	if !strings.Contains(body, "/vendor/marked.js") || strings.Contains(body, "/vendor/mermaid.js") || strings.Contains(body, "/vendor/lib/highlight.js") {
+		t.Fatalf("plain markdown should load only marked.js: %s", body)
+	}
+	// Markdown with fenced code + mermaid loads both.
+	w = request(h, "POST", "/api/artifacts", "{\"title\":\"Diag\",\"kind\":\"markdown\",\"content\":\"```mermaid\\ngraph TD; A-->B\\n```\"}")
+	var diag store.Artifact
+	json.Unmarshal(w.Body.Bytes(), &diag)
+	p = request(h, "GET", "/preview/"+diag.ID, "")
+	body = p.Body.String()
+	if !strings.Contains(body, "/vendor/marked.js") || !strings.Contains(body, "/vendor/mermaid.js") || !strings.Contains(body, "/vendor/lib/highlight.js") {
+		t.Fatalf("mermaid markdown missing bundles: %s", body)
 	}
 }

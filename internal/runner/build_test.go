@@ -6,7 +6,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/LaneBirmingham/shartifacts/internal/sandbox"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == sandbox.Arg {
+		sandbox.Trampoline()
+	}
+	if len(os.Args) > 1 && os.Args[1] == sandbox.OKArg {
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func writeFiles(t *testing.T, root string, files map[string]string) {
 	t.Helper()

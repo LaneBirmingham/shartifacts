@@ -279,3 +279,50 @@ func TestSupportingFiles(t *testing.T) {
 		t.Fatal("over 8 MiB accepted")
 	}
 }
+
+func TestRevisionLogPersistenceAndLegacyCompat(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Save("", Input{Title: "Doc", Kind: "markdown", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := "updated desc"
+	tags := []string{"perf"}
+	if _, err = s.Save(a.ID, Input{Content: "v2", BaseVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Save(a.ID, Input{Content: "v3", BaseVersion: 2, Description: &desc, Tags: &tags}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetPinned(a.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Save(a.ID, Input{Content: "v4", BaseVersion: 3}); err != nil {
+		t.Fatal(err)
+	}
+	// Base file stays small (only v1) while v2..v4 live in revisions/<id>.jsonl.
+	if _, err := os.Stat(filepath.Join(dir, "revisions", a.ID+".jsonl")); err != nil {
+		t.Fatalf("expected revision log: %v", err)
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reloaded.Get(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Revisions) != 4 || got.Revisions[0].Content != "v1" || got.Revisions[3].Content != "v4" || !got.Pinned || got.Description != "updated desc" {
+		t.Fatalf("reloaded mismatch: %+v", got)
+	}
+	if err := reloaded.Delete(a.ID, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "revisions", a.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("revision log left behind after delete: %v", err)
+	}
+}

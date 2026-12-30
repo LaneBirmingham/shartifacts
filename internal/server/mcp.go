@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LaneBirmingham/shartifacts/internal/store"
@@ -123,34 +125,127 @@ func rawJSON(v map[string]any) json.RawMessage {
 
 // toolset is the tools one connection is built with. They are always registered on a server
 // of their own, which is the classic tool list; code mode keeps that server out of sight,
-// calls its tools as execute's operations, and describes them in search's spec from the
+// calls its operations directly in-process, and describes them in search's spec from the
 // schemas kept here.
 type toolset struct {
 	server *mcp.Server
 	ops    []operation
+	byName map[string]operation
 }
 
 type operation struct {
-	tool  *mcp.Tool
-	input *jsonschema.Schema
+	tool   *mcp.Tool
+	input  *jsonschema.Schema
+	invoke func(ctx context.Context, args json.RawMessage) (*mcp.CallToolResult, any, error)
 }
 
-// addTool registers a tool as mcp.AddTool does, inferring its input schema the same way,
-// and keeps that schema: unlike one read back from tools/list, it remembers the order of
-// the fields, which the spec's TypeScript follows.
-func addTool[In any](ts *toolset, t *mcp.Tool, h mcp.ToolHandlerFor[In, any]) {
+type cachedSchema struct {
+	schema   *jsonschema.Schema
+	resolved *jsonschema.Resolved
+}
+
+var toolSchemaCache sync.Map // reflect.Type -> cachedSchema
+
+func schemaFor[In any]() cachedSchema {
+	t := reflect.TypeFor[In]()
+	if v, ok := toolSchemaCache.Load(t); ok {
+		return v.(cachedSchema)
+	}
 	schema, err := jsonschema.For[In](&jsonschema.ForOptions{})
 	if err != nil {
-		panic(fmt.Sprintf("tool %q: %v", t.Name, err))
+		panic(fmt.Sprintf("schema %v: %v", t, err))
 	}
-	t.InputSchema = schema
-	mcp.AddTool(ts.server, t, h)
-	ts.ops = append(ts.ops, operation{t, schema})
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		panic(fmt.Sprintf("resolve schema %v: %v", t, err))
+	}
+	cs := cachedSchema{schema: schema, resolved: resolved}
+	actual, _ := toolSchemaCache.LoadOrStore(t, cs)
+	return actual.(cachedSchema)
 }
 
-// mcpServer builds the server for one request; agent is the name of the token that signed
-// it in, if one did, and mode is the tool list it gets (mcpMode).
+// addTool registers a tool as mcp.AddTool does, caching its reflected JSON schema across
+// requests, and keeps a direct in-process invoker for code mode so execute avoids pipe and
+// JSON-RPC round trips while keeping identical schema validation.
+func addTool[In any](ts *toolset, t *mcp.Tool, h mcp.ToolHandlerFor[In, any]) {
+	cs := schemaFor[In]()
+	t.InputSchema = cs.schema
+	if ts.server != nil {
+		mcp.AddTool(ts.server, t, h)
+	}
+	op := operation{
+		tool:  t,
+		input: cs.schema,
+		invoke: func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, any, error) {
+			if len(raw) == 0 {
+				raw = json.RawMessage(`{}`)
+			}
+			var rawAny any
+			if err := json.Unmarshal(raw, &rawAny); err != nil {
+				return nil, nil, fmt.Errorf("validating %s: %w", t.Name, err)
+			}
+			if err := cs.resolved.Validate(rawAny); err != nil {
+				return nil, nil, fmt.Errorf("validating %s: %w", t.Name, err)
+			}
+			var in In
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, nil, fmt.Errorf("validating %s: %w", t.Name, err)
+			}
+			return h(ctx, &mcp.CallToolRequest{}, in)
+		},
+	}
+	ts.ops = append(ts.ops, op)
+	if ts.byName == nil {
+		ts.byName = make(map[string]operation, 20)
+	}
+	ts.byName[t.Name] = op
+}
+
+type mcpCacheKey struct {
+	baseURL          string
+	uploadPath       string
+	agent            string
+	mode             string
+	publicOrigin     string
+	shareOrigin      string
+	appOrigin        string
+	privateAppOrigin string
+	noChunkUpload    bool
+	hasClaude        bool
+}
+
+// mcpServer returns a cached MCP server for this connection's parameters, building it once
+// rather than re-registering every tool and schema on every HTTP request.
 func (s *Server) mcpServer(baseURL, uploadPath, agent, mode string) *mcp.Server {
+	key := mcpCacheKey{
+		baseURL:          baseURL,
+		uploadPath:       uploadPath,
+		agent:            agent,
+		mode:             mode,
+		publicOrigin:     s.PublicOrigin,
+		shareOrigin:      s.ShareOrigin,
+		appOrigin:        s.AppOrigin,
+		privateAppOrigin: s.PrivateAppOrigin,
+		noChunkUpload:    s.NoChunkUpload,
+		hasClaude:        s.Claude != nil,
+	}
+	if v, ok := s.mcpCache.Load(key); ok {
+		return v.(*mcp.Server)
+	}
+	srv := s.buildMCPServer(baseURL, uploadPath, agent, mode)
+	// Bound the cache when rotating signed upload grants create distinct uploadPaths.
+	if s.mcpCacheCount.Load() >= 64 {
+		s.mcpCache.Clear()
+		s.mcpCacheCount.Store(0)
+	}
+	if actual, loaded := s.mcpCache.LoadOrStore(key, srv); loaded {
+		return actual.(*mcp.Server)
+	}
+	s.mcpCacheCount.Add(1)
+	return srv
+}
+
+func (s *Server) buildMCPServer(baseURL, uploadPath, agent, mode string) *mcp.Server {
 	claudeNote := ""
 	if s.Claude != nil {
 		claudeNote = "\nArtifacts can call Claude with await window.claude.complete(prompt) (or an array of {role, content} messages); it resolves to the reply text.\n"
@@ -216,7 +311,10 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		})
 		return srv
 	}
-	m := &toolset{server: newServer()}
+	m := &toolset{}
+	if mode == mcpTools {
+		m.server = newServer()
+	}
 	type ListInput struct {
 		Limit    int    `json:"limit,omitempty"`
 		Cursor   string `json:"cursor,omitempty" jsonschema:"The next_cursor of the previous page, for the page after it"`

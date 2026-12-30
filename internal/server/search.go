@@ -16,10 +16,13 @@ import (
 // searchCache keeps each artifact's indexed text until it changes, and the index over
 // them until any does, so searching as someone types stays cheap.
 type searchCache struct {
-	mu    sync.Mutex
-	docs  map[string]cachedDoc
-	sig   uint64
-	index *search.Index
+	mu        sync.RWMutex
+	docs      map[string]cachedDoc
+	sig       uint64
+	gen       uint64
+	index     *search.Index
+	summaries map[string]store.Summary
+	meta      map[string]search.Meta
 }
 type cachedDoc struct {
 	key uint64
@@ -28,13 +31,25 @@ type cachedDoc struct {
 
 // searchState is the current index with every artifact's summary and search metadata.
 func (s *Server) searchState() (*search.Index, map[string]store.Summary, map[string]search.Meta) {
+	c := &s.search
+	gen := s.Store.SearchGeneration()
+	c.mu.RLock()
+	if c.index != nil && c.gen == gen {
+		ix, sums, meta := c.index, c.summaries, c.meta
+		c.mu.RUnlock()
+		return ix, sums, meta
+	}
+	c.mu.RUnlock()
+
 	sources := s.Store.SearchSources()
 	slices.SortFunc(sources, func(a, b store.SearchSource) int { return strings.Compare(a.ID, b.ID) })
 	summaries := make(map[string]store.Summary, len(sources))
 	meta := make(map[string]search.Meta, len(sources))
-	c := &s.search
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.index != nil && c.gen > gen {
+		return c.index, c.summaries, c.meta
+	}
 	if c.docs == nil {
 		c.docs = map[string]cachedDoc{}
 	}
@@ -58,6 +73,7 @@ func (s *Server) searchState() (*search.Index, map[string]store.Summary, map[str
 	if sig := all.Sum64(); c.index == nil || sig != c.sig {
 		c.index, c.sig = search.Build(docs), sig
 	}
+	c.gen, c.summaries, c.meta = gen, summaries, meta
 	return c.index, summaries, meta
 }
 

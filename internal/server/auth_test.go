@@ -87,6 +87,7 @@ func TestSignInGate(t *testing.T) {
 	// Refused without sign-in: pages go to the login page, the API and MCP answer 401.
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/api/artifacts"}, {"GET", "/api/artifacts/" + a.ID}, {"DELETE", "/api/artifacts/" + a.ID},
+		{"GET", "/api/events"}, {"GET", "/api/events?scope=artifacts"},
 		{"GET", "/api/media"}, {"POST", "/api/media"}, {"GET", "/api/apps"}, {"GET", "/api/search?q=plan"},
 		{"POST", "/mcp"}, {"GET", "/api/auth/tokens"}, {"POST", "/api/auth/tokens"}, {"PUT", "/api/auth/password"},
 		{"DELETE", "/api/auth/password"}, {"GET", "/api/config"}, {"GET", "/hub.html"}, {"GET", "/index.html"},

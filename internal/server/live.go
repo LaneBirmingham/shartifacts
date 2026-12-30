@@ -42,9 +42,16 @@ type LiveEvent struct {
 	At       time.Time `json:"at"`
 }
 
+type workspaceClient struct {
+	scope string // "", "artifacts", or "apps"
+	send  chan []byte
+}
+
 type hub struct {
 	mu      sync.Mutex
 	clients map[string]map[*liveClient]bool
+	// workspace holds browser tabs listening to /api/events for immediate UI refreshes.
+	workspace map[*workspaceClient]bool
 	// rooms[artifact][room][peer]
 	rooms   map[string]map[string]map[string]*roomPeer
 	history []LiveEvent
@@ -61,7 +68,27 @@ var (
 )
 
 func newHub() *hub {
-	return &hub{clients: map[string]map[*liveClient]bool{}, rooms: map[string]map[string]map[string]*roomPeer{}, wake: make(chan struct{})}
+	return &hub{
+		clients:   map[string]map[*liveClient]bool{},
+		workspace: map[*workspaceClient]bool{},
+		rooms:     map[string]map[string]map[string]*roomPeer{},
+		wake:      make(chan struct{}),
+	}
+}
+
+// notifyWorkspace pushes a workspace-level change to connected /api/events streams.
+func (h *hub) notifyWorkspace(scope, id, kind, detail string) {
+	b, _ := json.Marshal(map[string]string{"scope": scope, "id": id, "type": kind, "detail": detail})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.workspace {
+		if c.scope == "" || c.scope == scope {
+			select {
+			case c.send <- b:
+			default: // a stalled tab drops events rather than blocking writers
+			}
+		}
+	}
 }
 
 func (h *hub) broadcast(artifact string, v any, to func(*liveClient) bool) {
@@ -84,6 +111,10 @@ func (h *hub) changed(artifact, kind, detail string) {
 	h.broadcast(artifact, map[string]string{"type": kind, "detail": detail}, func(c *liveClient) bool {
 		return !c.public || visible && !(kind == "version" && c.pinned)
 	})
+	switch kind {
+	case "version", "comments", "archived", "deleted":
+		h.notifyWorkspace("artifacts", artifact, kind, detail)
+	}
 	h.mu.Lock()
 	h.seq++
 	h.history = append(h.history, LiveEvent{h.seq, artifact, kind, detail, time.Now().UTC()})
@@ -141,6 +172,55 @@ func (h *hub) leaveAll(artifact, peer string) {
 	h.mu.Unlock()
 	for _, name := range left {
 		h.sendPeers(artifact, name)
+	}
+}
+
+// events streams workspace changes to browser tabs (GET /api/events?scope=artifacts|apps),
+// replacing multi-second polling with immediate push updates.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	if scope != "" && scope != "artifacts" && scope != "apps" {
+		http.Error(w, "scope must be artifacts or apps", 400)
+		return
+	}
+	c := &workspaceClient{scope: scope, send: make(chan []byte, 128)}
+	s.hub.mu.Lock()
+	s.hub.workspace[c] = true
+	s.hub.mu.Unlock()
+	defer func() {
+		s.hub.mu.Lock()
+		delete(s.hub.workspace, c)
+		s.hub.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	rc := http.NewResponseController(w)
+	write := func(b []byte) bool {
+		rc.SetWriteDeadline(time.Now().Add(time.Minute))
+		if _, e := fmt.Fprintf(w, "data: %s\n\n", b); e != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+	if !write([]byte(`{"type":"hello"}`)) {
+		return
+	}
+	tick := time.NewTicker(25 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case b := <-c.send:
+			if !write(b) {
+				return
+			}
+		case <-tick.C:
+			rc.SetWriteDeadline(time.Now().Add(time.Minute))
+			if _, e := fmt.Fprint(w, ": keepalive\n\n"); e != nil || rc.Flush() != nil {
+				return
+			}
+		}
 	}
 }
 

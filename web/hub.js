@@ -100,29 +100,44 @@ const state = {
 
 // ---- data -----------------------------------------------------------------------
 
+let refreshing = false,
+  refreshQueued = false;
 async function refresh() {
-  let body;
-  try {
-    body = await api("/api/apps");
-  } catch (e) {
-    // Keep what is on screen and say so; the next poll tries again.
-    $("#load-error").textContent = `Can't load your apps (${e.message}). Retrying…`;
-    $("#load-error").hidden = false;
+  if (refreshing) {
+    refreshQueued = true;
     return;
   }
-  $("#load-error").hidden = true;
-  state.apps = body.apps;
-  state.runtime = body.runtime;
-  state.shareOrigin = body.share_origin || "";
-  state.appOrigin = body.app_origin || "";
-  state.privateAppOrigin = body.private_app_origin || "";
-  const known = new Set(state.apps.map((a) => a.id));
-  for (const id of [...state.tabs]) if (!known.has(id)) closeTab(id);
-  renderRuntime();
-  renderHome();
-  renderTabs();
-  for (const view of state.views.values()) syncView(view);
-  refreshPorts();
+  refreshing = true;
+  try {
+    let body;
+    try {
+      body = await api("/api/apps");
+    } catch (e) {
+      // Keep what is on screen and say so; the next poll tries again.
+      $("#load-error").textContent = `Can't load your apps (${e.message}). Retrying…`;
+      $("#load-error").hidden = false;
+      return;
+    }
+    $("#load-error").hidden = true;
+    state.apps = body.apps;
+    state.runtime = body.runtime;
+    state.shareOrigin = body.share_origin || "";
+    state.appOrigin = body.app_origin || "";
+    state.privateAppOrigin = body.private_app_origin || "";
+    const known = new Set(state.apps.map((a) => a.id));
+    for (const id of [...state.tabs]) if (!known.has(id)) closeTab(id);
+    renderRuntime();
+    renderHome();
+    renderTabs();
+    for (const view of state.views.values()) syncView(view);
+    refreshPorts();
+  } finally {
+    refreshing = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refresh();
+    }
+  }
 }
 
 // ---- ports ----------------------------------------------------------------------
@@ -678,21 +693,20 @@ async function loadFrame(view) {
   $(".open", view.panel).href = frame.src;
 }
 
-// syncView follows changes the poll found: a new live version, a finished build.
+// syncView follows changes pushed by SSE or the fallback poll: a new live version, a finished build.
 async function syncView(view) {
   const a = summary(view.id);
   if (!a || !view.detail) return;
   const changed = a.live !== view.detail.live || a.latest !== view.detail.latest || a.status !== (view.detail.deployments[0] || {}).status || a.updated_at !== view.detail.updated_at;
-  if (!changed) return;
-  await loadDetail(view, view.drawer === "versions");
-  if (view.version !== "live" || a.live === view.loadedLive) return;
-  if (!view.started) return;
+  if (changed) await loadDetail(view, view.drawer === "versions");
+  const live = view.detail.live;
+  if (view.version !== "live" || !view.started || live === view.loadedLive) return;
   if (!view.loadedLive) {
     loadFrame(view); // nothing was showing; nothing to lose
     return;
   }
   const notice = $(".notice", view.panel);
-  $("span", notice).textContent = `Version ${a.live} is live now.`;
+  $("span", notice).textContent = `Version ${live} is live now.`;
   notice.hidden = false;
 }
 
@@ -1376,6 +1390,23 @@ addEventListener("keydown", (e) => {
   await refresh();
   if (!installedApp) for (const id of state.tabs) ensureView(id);
   route(false);
-  setInterval(() => !document.hidden && refresh(), 4000);
+  let connectedOnce = false;
+  const es = new EventSource("/api/events?scope=apps");
+  es.onopen = () => {
+    if (connectedOnce && !document.hidden) refresh();
+    connectedOnce = true;
+  };
+  es.onmessage = (m) => {
+    let ev;
+    try {
+      ev = JSON.parse(m.data);
+    } catch {
+      return;
+    }
+    if (ev.type === "hello") return;
+    if (ev.type === "ports") refreshPorts();
+    else refresh();
+  };
+  setInterval(() => !document.hidden && refresh(), 30000);
   document.addEventListener("visibilitychange", () => !document.hidden && refresh());
 })();

@@ -149,10 +149,22 @@ try {
   const [file] = await Promise.all([A.p.waitForEvent("download"), A.f().evaluate(() => caps.downloads.save({ filename: "tasks.csv", data: "n\n1" }))]);
   assert.equal(file.suggestedFilename(), "tasks.csv");
   const marker = await A.f().evaluate(() => window.marker);
+  // Open a view pinned to version 1 so Ada's stale publish conflicts deterministically
+  // even while live tabs follow version 2 immediately over SSE.
+  const stale = await browser.newContext({ acceptDownloads: true });
+  await stale.addInitScript((id) => {
+    try {
+      localStorage.setItem("shartifacts.viewer", id);
+    } catch {}
+  }, ada.id);
+  const sp1 = await stale.newPage();
+  await sp1.goto(`${base}/a/${a.id}?version=1`);
+  await sp1.frameLocator("#preview").locator("#out").filter({ hasText: "ready" }).waitFor();
   assert.deepEqual(await A.f().evaluate(() => caps.artifact.publish({ "notes.md": "# Notes" })), { version: "2" });
-  // Ada's view still runs version 1 until it follows the publish, so her save conflicts.
-  assert.equal(await B.f().evaluate(() => caps.artifact.publish("<!doctype html><h1>stale</h1>").catch((e) => e.code)), "conflict");
-  await sleep(3500);
+  const staleFrame = sp1.frames().find((f) => f.url().includes("/preview/"));
+  assert.equal(await staleFrame.evaluate(() => caps.artifact.publish("<!doctype html><h1>stale</h1>").catch((e) => e.code)), "conflict");
+  await stale.close();
+  await sleep(500);
   assert.equal(await A.f().evaluate(() => window.marker), marker, "a files publish keeps its frame running");
   assert.equal(await A.f().evaluate(() => caps.artifact.edit([]).catch((e) => e.code)), "invalid_content");
   const solo = await browser.newPage();

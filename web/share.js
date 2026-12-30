@@ -34,5 +34,22 @@ async function refresh() {
   return m.follows_latest;
 }
 refresh().then((follows) => {
-  if (follows) setInterval(() => refresh().catch(() => {}), 10000);
+  if (!follows) return;
+  const peer = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+  let connectedOnce = false;
+  const es = new EventSource(`/s/${encodeURIComponent(token)}/api/live?peer=${peer}`);
+  es.onopen = () => {
+    if (connectedOnce) refresh().catch(() => {});
+    connectedOnce = true;
+  };
+  es.onmessage = (m) => {
+    let ev;
+    try {
+      ev = JSON.parse(m.data);
+    } catch {
+      return;
+    }
+    if (ev.type === "version" || ev.type === "deleted") refresh().catch(() => {});
+  };
+  setInterval(() => refresh().catch(() => {}), 30000);
 });

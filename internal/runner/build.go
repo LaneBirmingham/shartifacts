@@ -77,13 +77,6 @@ func (l *Local) buildGo(ctx context.Context, req BuildRequest, src, out string) 
 		}
 		res.Warnings = append(res.Warnings, "no go.mod: built as module app with the standard library only; deploy your own go.mod (and go.sum) to use modules")
 	}
-	// The go command updates go.mod and go.sum in place; this version's copies may be hard
-	// links shared with the previous version, so give it its own before building.
-	for _, name := range []string{"go.mod", "go.sum"} {
-		if err := unshare(filepath.Join(src, name)); err != nil {
-			return BuildResult{Error: err.Error()}
-		}
-	}
 	pkg := req.Package
 	if pkg == "" {
 		pkg = "./server"
@@ -105,6 +98,13 @@ func (l *Local) buildGo(ctx context.Context, req BuildRequest, src, out string) 
 		res.OK = true
 		res.Log = fmt.Sprintf("$ go build %s %s  (%s, %s/%s)\nthe backend is built from the same files as version %d's: reused that build\n", mod, pkg, l.goVer, runtime.GOOS, runtime.GOARCH, from)
 		return res
+	}
+	// The go command updates go.mod and go.sum in place; this version's copies may be hard
+	// links shared with the previous version, so give it its own only when actually building.
+	for _, name := range []string{"go.mod", "go.sum"} {
+		if err := unshare(filepath.Join(src, name)); err != nil {
+			return BuildResult{Error: err.Error()}
+		}
 	}
 	// out/server may be a hard link another version shares; the build must replace it, not
 	// write through it.
@@ -159,12 +159,19 @@ const buildInputsFile = "build-inputs"
 // mode. Builds are reproducible (-trimpath, no cgo), so equal fingerprints make the same
 // binary, and a version whose backend did not change can reuse the build before it.
 func backendInputs(src, pkg, goVersion, mod string) (string, error) {
+	type fileEntry struct{ rel, path string }
+	var all []fileEntry
 	goDirs := map[string]bool{}
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".go") {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if strings.HasSuffix(d.Name(), ".go") {
 			goDirs[filepath.Dir(path)] = true
 		}
-		return err
+		rel, _ := filepath.Rel(src, path)
+		all = append(all, fileEntry{filepath.ToSlash(rel), path})
+		return nil
 	})
 	if err != nil {
 		return "", err
@@ -185,29 +192,21 @@ func backendInputs(src, pkg, goVersion, mod string) (string, error) {
 	}
 	h := sha256.New()
 	fmt.Fprintf(h, "go build -trimpath -ldflags=-s -w\x00%s\x00%s\x00%s/%s\x00%s\n", goVersion, pkg, runtime.GOOS, runtime.GOARCH, mod)
-	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+	for _, entry := range all {
+		if !input(entry.rel, entry.path) {
+			continue
 		}
-		rel, _ := filepath.Rel(src, path)
-		rel = filepath.ToSlash(rel)
-		if !input(rel, path) {
-			return nil
-		}
-		f, err := os.Open(path)
+		f, err := os.Open(entry.path)
 		if err != nil {
-			return err
+			return "", err
 		}
-		defer f.Close()
 		sum := sha256.New()
-		if _, err := io.Copy(sum, f); err != nil {
-			return err
+		_, err = io.Copy(sum, f)
+		f.Close()
+		if err != nil {
+			return "", err
 		}
-		fmt.Fprintf(h, "%s\x00%x\n", rel, sum.Sum(nil))
-		return nil
-	})
-	if err != nil {
-		return "", err
+		fmt.Fprintf(h, "%s\x00%x\n", entry.rel, sum.Sum(nil))
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

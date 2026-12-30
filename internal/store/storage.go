@@ -56,9 +56,9 @@ func (s *Store) storagePath(id string) string { return filepath.Join(s.dir, "sto
 
 // loadKV returns the artifact's storage, reading it from disk on first use. s.kvMu is held.
 func (s *Store) loadKV(id string) (*kv, error) {
-	s.mu.Lock()
+	s.mu.RLock()
 	_, exists := s.items[id]
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if !exists {
 		return nil, ErrNotFound
 	}

@@ -92,14 +92,23 @@ let commentMode = false,
   pointed = null,
   activeThread = "",
   unplaced = new Set();
+let publishingKeepFrame = 0;
 hostArtifactFrames(frameFor, {
   // A page's comments.openComposer opens the composer at what it pointed at.
   compose: (target, frame) => !frame.thumbnail && openPointed(target),
+  // Keep our own SSE listener from reloading this frame while it performs a files publish.
+  publishing: (id, keepFrame) => {
+    if (!keepFrame || state.artifact?.id !== id) return null;
+    publishingKeepFrame++;
+    return () => {
+      publishingKeepFrame = Math.max(0, publishingKeepFrame - 1);
+    };
+  },
   // artifact.publish: views move to the new version; a files publish keeps its frame.
   published: async (id, version, keepFrame) => {
     if (state.artifact?.id !== id || state.dirty) return;
     if (!keepFrame) return load(id);
-    state.artifact = await api(`/api/artifacts/${encodeURIComponent(id)}`);
+    state.artifact = await api(`/api/artifacts/${encodeURIComponent(id)}?version=latest`);
     state.version = state.artifact.revisions.length;
     render({ keepFrame: true });
   },
@@ -854,6 +863,14 @@ function diffLines(a, b) {
 // Changes: the selected version (or the unsaved draft) against an earlier version; by
 // default the one before it (the latest saved one for a draft).
 let compareWith = null;
+async function ensureRevision(a, version) {
+  const rev = a?.revisions?.[version - 1];
+  if (!rev || !rev.omitted) return rev;
+  const full = await api(`/api/artifacts/${encodeURIComponent(a.id)}?version=${version}`);
+  const loaded = full.revisions[version - 1];
+  if (loaded) a.revisions[version - 1] = loaded;
+  return loaded;
+}
 function renderChanges() {
   const a = state.artifact;
   if (!a || state.view !== "changes") return;
@@ -871,6 +888,17 @@ function renderChanges() {
   );
   select.value = String(bases.includes(compareWith) || compareWith === 0 ? compareWith : bases.at(-1) || 0);
   const base = Number(select.value);
+  const missing = [];
+  if (base && a.revisions[base - 1]?.omitted) missing.push(base);
+  if (!draft && a.revisions[version - 1]?.omitted) missing.push(version);
+  if (missing.length) {
+    Promise.all(missing.map((v) => ensureRevision(a, v)))
+      .then(() => {
+        if (state.artifact === a) renderChanges();
+      })
+      .catch(() => {});
+    return;
+  }
   const before = base ? a.revisions[base - 1] : { title: "", kind: "", content: "" };
   const after = draft
     ? { title: $("#edit-title").value, kind: $("#edit-kind").value, ...workingSource() }
@@ -1510,9 +1538,14 @@ $("#comment-form").onsubmit = async (e) => {
     b.disabled = false;
   }
 };
+let loadingId = "";
 async function load(id) {
+  loadingId = id;
   try {
-    const a = await api(`/api/artifacts/${encodeURIComponent(id)}`);
+    const requested = Number(
+      new URL(location.href).searchParams.get("version"),
+    );
+    const a = await api(`/api/artifacts/${encodeURIComponent(id)}?version=${requested >= 1 ? requested : "latest"}`);
     if (state.artifact?.id !== a.id) {
       panelOpen(null);
       setView("preview");
@@ -1524,13 +1557,11 @@ async function load(id) {
     }
     state.artifact = a;
     loadComments();
-    const requested = Number(
-      new URL(location.href).searchParams.get("version"),
-    );
     state.version =
       requested >= 1 && requested <= a.revisions.length
         ? requested
         : a.revisions.length;
+    if (a.revisions[state.version - 1]?.omitted) await ensureRevision(a, state.version);
     render();
     let draft;
     try {
@@ -1569,6 +1600,8 @@ async function load(id) {
       reading(false);
       list();
     }
+  } finally {
+    if (loadingId === id) loadingId = "";
   }
 }
 async function navigate(id) {
@@ -1593,7 +1626,7 @@ async function save() {
   const b = $("#save");
   b.disabled = true;
   try {
-    const a = await api(`/api/artifacts/${state.artifact.id}`, {
+    const a = await api(`/api/artifacts/${state.artifact.id}?version=latest`, {
       method: "PUT",
       body: JSON.stringify({
         title: $("#edit-title").value,
@@ -1781,7 +1814,7 @@ $("#source").addEventListener("keydown", (e) => {
     changed();
   }
 });
-function showVersion(version) {
+async function showVersion(version) {
   if (state.dirty) {
     $("#versions").value = state.version;
     toast("Save or discard your draft before changing versions.");
@@ -1789,6 +1822,14 @@ function showVersion(version) {
   }
   remember();
   state.version = version;
+  if (state.artifact?.revisions?.[version - 1]?.omitted) {
+    try {
+      await ensureRevision(state.artifact, version);
+    } catch (e) {
+      toast(e.message);
+      return;
+    }
+  }
   render();
 }
 $("#versions").onchange = () => showVersion(Number($("#versions").value));
@@ -1796,7 +1837,7 @@ $("#to-latest").onclick = () => showVersion(state.artifact.revisions.length);
 $("#restore").onclick = async () => {
   const r = state.artifact.revisions[state.version - 1];
   try {
-    const a = await api(`/api/artifacts/${state.artifact.id}`, {
+    const a = await api(`/api/artifacts/${state.artifact.id}?version=latest`, {
       method: "PUT",
       body: JSON.stringify({
         ...r,
@@ -2392,7 +2433,7 @@ window.addEventListener("popstate", () => {
     goHome({ push: false });
   }
 });
-setInterval(async () => {
+async function syncRemote() {
   try {
     const writes = localWrites;
     await refresh();
@@ -2414,23 +2455,70 @@ setInterval(async () => {
       open = comments.filter((c) => !c.parent && !c.resolved).length;
     if ((summary.comments || 0) !== replies || (summary.open_comments || 0) !== open)
       loadComments();
-    if (summary.version > a.revisions.length) {
-      if (state.editing || state.version !== a.revisions.length)
+    const pinnedVer = Number(new URL(location.href).searchParams.get("version"));
+    if (summary.version > a.revisions.length && !publishingKeepFrame) {
+      if (state.editing || state.version !== a.revisions.length || pinnedVer)
         $("#remote-change").hidden = false;
-      else await load(a.id);
+      else if (loadingId !== a.id) await load(a.id);
     }
   } catch {
     /* Keep the current source and draft visible when the server disconnects. */
   }
-}, 3000);
+}
+let eventSyncTimer = null;
+function scheduleSync() {
+  if (eventSyncTimer) return;
+  eventSyncTimer = setTimeout(() => {
+    eventSyncTimer = null;
+    syncRemote();
+  }, 20);
+}
+// Subscribe to workspace SSE so agent updates, comments and archive changes show immediately.
+function connectEvents() {
+  let connectedOnce = false;
+  const es = new EventSource("/api/events?scope=artifacts");
+  es.onopen = () => {
+    if (connectedOnce) syncRemote();
+    connectedOnce = true;
+  };
+  es.onmessage = (m) => {
+    let ev;
+    try {
+      ev = JSON.parse(m.data);
+    } catch {
+      return;
+    }
+    if (ev.type === "hello") return;
+    const a = state.artifact;
+    if (a && ev.id === a.id) {
+      if (ev.type === "version") {
+        const nextVer = Number(ev.detail) || 0;
+        if (nextVer > a.revisions.length && localWrites % 2 === 0 && !publishingKeepFrame) {
+          const pinnedVer = Number(new URL(location.href).searchParams.get("version"));
+          if (state.editing || state.version !== a.revisions.length || pinnedVer)
+            $("#remote-change").hidden = false;
+          else if (loadingId !== a.id) load(a.id);
+        }
+      } else if (ev.type === "comments") {
+        loadComments();
+      } else if (ev.type === "deleted") {
+        $("#remote-change").hidden = false;
+      }
+    }
+    scheduleSync();
+  };
+}
+// Slow safety-net poll in case a proxy buffers or drops server-sent events.
+setInterval(syncRemote, 30000);
 (async () => {
   const id = location.pathname.split("/")[2];
   // Straight to the artifact, rather than home for a moment first.
   if (id) reading(true);
   try {
-    await refresh();
-    if (id) await load(id);
+    if (id) await Promise.all([load(id), refresh()]);
+    else await refresh();
   } catch (e) {
     toast(`Cannot reach shartifacts: ${e.message}`);
   }
+  connectEvents();
 })();

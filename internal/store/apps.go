@@ -238,7 +238,7 @@ func (s *Store) loadApps() error {
 
 // writeApp persists a and returns a copy the caller may change. s.mu is held.
 func (s *Store) writeApp(a App) (App, error) {
-	b, err := json.MarshalIndent(a, "", "  ")
+	b, err := encodeJSON(a)
 	if err != nil {
 		return App{}, err
 	}
@@ -338,8 +338,8 @@ func (s *Store) indexLabels(a App) {
 
 // AppByLabel finds the app a hostname label (one an app chose, current or former) is for.
 func (s *Store) AppByLabel(label string) (string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	id, ok := s.appLabels[label]
 	return id, ok
 }
@@ -361,8 +361,8 @@ func applyMeta(a *App, m AppMeta) {
 
 // Apps lists apps, pinned first, then most recently changed.
 func (s *Store) Apps() []AppSummary {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]AppSummary, 0, len(s.apps))
 	for _, a := range s.apps {
 		out = append(out, a.summary())
@@ -380,8 +380,8 @@ func (s *Store) Apps() []AppSummary {
 }
 
 func (s *Store) App(id string) (App, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	a, ok := s.apps[id]
 	if !ok {
 		return App{}, ErrAppNotFound
@@ -415,6 +415,7 @@ func (s *Store) CreateApp(m AppMeta) (App, error) {
 	a, err := s.writeApp(a)
 	if err == nil {
 		s.indexLabels(a)
+		go s.workspaceChanged("apps", a.ID, "created", "")
 	}
 	return a, err
 }
@@ -441,6 +442,7 @@ func (s *Store) UpdateApp(id string, m AppMeta) (App, error) {
 	a, err := s.writeApp(a)
 	if err == nil {
 		s.indexLabels(a)
+		go s.workspaceChanged("apps", a.ID, "updated", "")
 	}
 	return a, err
 }
@@ -495,7 +497,11 @@ func (s *Store) DeleteApp(id string) error {
 		delete(s.appLabels, l)
 	}
 	s.mu.Unlock()
-	return os.RemoveAll(s.AppDir(id))
+	err := os.RemoveAll(s.AppDir(id))
+	if err == nil {
+		s.workspaceChanged("apps", id, "deleted", "")
+	}
+	return err
 }
 
 func (s *Store) appState(id string) (*appState, error) {
@@ -667,6 +673,7 @@ func (s *Store) StageDeployment(id string, in StageInput) (Deployment, error) {
 		os.RemoveAll(vdir)
 		return Deployment{}, err
 	}
+	go s.workspaceChanged("apps", id, "staged", strconv.Itoa(version))
 	return d, nil
 }
 
@@ -677,6 +684,8 @@ func (s *Store) FinishDeployment(id string, result Deployment, promote bool) (Ap
 	if err != nil {
 		return App{}, err
 	}
+	// Notify connected hub tabs immediately before cleaning up pruned version directories.
+	s.workspaceChanged("apps", id, "deployed", strconv.Itoa(result.Version))
 	// The record already marks these versions pruned, so nothing serves or reads them now;
 	// deleting a large tree takes a while and must not hold up everyone waiting on s.mu.
 	for _, v := range pruned {
@@ -786,7 +795,11 @@ func (s *Store) SetLive(id string, version int) (App, error) {
 	a = copyApp(a)
 	a.Live = version
 	a.UpdatedAt = time.Now().UTC()
-	return s.writeApp(a)
+	a, err := s.writeApp(a)
+	if err == nil {
+		go s.workspaceChanged("apps", id, "live", strconv.Itoa(version))
+	}
+	return a, err
 }
 
 // SetAppEnv adds, replaces (string) or removes (nil) backend environment variables.
@@ -822,7 +835,11 @@ func (s *Store) SetAppEnv(id string, changes map[string]*string) (App, error) {
 	if len(a.Env) == 0 {
 		a.Env = nil
 	}
-	return s.writeApp(a)
+	a, err := s.writeApp(a)
+	if err == nil {
+		go s.workspaceChanged("apps", id, "env", "")
+	}
+	return a, err
 }
 
 // CreateAppShare makes a public link to the app (version 0: whichever version is live).
@@ -853,13 +870,14 @@ func (s *Store) CreateAppShare(id string, version int, readOnly bool) (AppShare,
 		return AppShare{}, err
 	}
 	s.appShares[sh.Token] = id
+	go s.workspaceChanged("apps", id, "share", "")
 	return sh, nil
 }
 
 // AppShared resolves a share token to its link and app.
 func (s *Store) AppShared(token string) (AppShare, App, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	a, ok := s.apps[s.appShares[token]]
 	if !ok {
 		return AppShare{}, App{}, false
@@ -886,6 +904,7 @@ func (s *Store) RevokeAppShare(token string) (bool, error) {
 		return false, err
 	}
 	delete(s.appShares, token)
+	go s.workspaceChanged("apps", a.ID, "share", "")
 	return true, nil
 }
 

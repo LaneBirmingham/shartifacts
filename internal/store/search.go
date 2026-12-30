@@ -13,8 +13,8 @@ type SearchSource struct {
 
 // SearchSources returns every artifact's SearchSource, sharing (not copying) the text.
 func (s *Store) SearchSources() []SearchSource {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]SearchSource, 0, len(s.items))
 	for _, a := range s.items {
 		r := a.Revisions[len(a.Revisions)-1]

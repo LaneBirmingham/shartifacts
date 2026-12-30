@@ -243,14 +243,17 @@ function hostArtifactFrames(frameFor, hooks = {}) {
         // A frame that published files keeps running on the version it made.
         let base = st.base || versionOf(frame);
         if (!base) base = (await request(`/api/artifacts/${frame.id}`)).revisions.length;
+        const done = hooks.publishing?.(frame.id, !!a.files);
         try {
           const r = await request(`/api/artifacts/${frame.id}/publish`, { method: "POST", json: { base_version: base, ...a } });
           if (a.files) st.base = Number(r.version);
-          hooks.published?.(frame.id, Number(r.version), !!a.files);
+          await hooks.published?.(frame.id, Number(r.version), !!a.files);
           return r;
         } catch (e) {
-          if (e.code === "conflict" && !e.paths) hooks.published?.(frame.id, Number(e.live), false);
+          if (e.code === "conflict" && !e.paths) setTimeout(() => hooks.published?.(frame.id, Number(e.live), false), 0);
           throw e;
+        } finally {
+          done?.();
         }
       },
       metadata: async (frame, st, a) => {

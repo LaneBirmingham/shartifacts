@@ -76,8 +76,8 @@ func (s *Store) loadComments() error {
 
 // Comments returns an artifact's comments, oldest first.
 func (s *Store) Comments(id string) ([]Comment, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if _, ok := s.items[id]; !ok {
 		return nil, ErrNotFound
 	}
@@ -205,6 +205,7 @@ func (s *Store) writeComments(id string, list []Comment) error {
 		s.comments = map[string][]Comment{}
 	}
 	s.comments[id] = list
+	s.searchGen.Add(1)
 	return nil
 }
 

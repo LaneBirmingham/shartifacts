@@ -31,7 +31,7 @@ type compiled struct {
 // reactCache keeps recent builds by content, so reloading a page, or a share link, does not
 // run esbuild again.
 var reactCache = struct {
-	sync.Mutex
+	sync.RWMutex
 	m     map[[32]byte]compiled
 	order [][32]byte
 }{m: map[[32]byte]compiled{}}
@@ -47,16 +47,16 @@ func compileReact(source string, files map[string]string) (code, css string, lib
 	}
 	var key [32]byte
 	h.Sum(key[:0])
-	reactCache.Lock()
+	reactCache.RLock()
 	c, ok := reactCache.m[key]
-	reactCache.Unlock()
+	reactCache.RUnlock()
 	if !ok {
 		c.code, c.css, c.libs, c.err = buildReact(source, files)
 		reactCache.Lock()
 		if _, ok := reactCache.m[key]; !ok {
 			reactCache.m[key] = c
 			reactCache.order = append(reactCache.order, key)
-			if len(reactCache.order) > 64 {
+			if len(reactCache.order) > 256 {
 				delete(reactCache.m, reactCache.order[0])
 				reactCache.order = reactCache.order[1:]
 			}
@@ -266,12 +266,26 @@ func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, rev store
 		}
 		fmt.Fprint(w, s.fileCard(rev, href))
 	case "markdown", "mermaid", "slides":
-		fmt.Fprintf(w, `<script src="%s/vendor/documents.js" crossorigin="anonymous"></script><script src="%s/vendor/lib/highlight.js" crossorigin="anonymous"></script>`, html.EscapeString(origin), html.EscapeString(origin))
+		escOrigin := html.EscapeString(origin)
+		// Load only the document bundles this artifact actually needs: marked (~40 KB) for
+		// Markdown/slides, highlight.js (~162 KB) only when fenced code appears, and
+		// mermaid (~5.3 MB) only for diagrams or when "mermaid" appears in the source.
+		needMermaid := rev.Kind == "mermaid" || strings.Contains(strings.ToLower(rev.Content), "mermaid")
+		needHighlight := rev.Kind != "mermaid" && (strings.Contains(rev.Content, "```") || strings.Contains(rev.Content, "~~~") || strings.Contains(rev.Content, "<code"))
+		if rev.Kind != "mermaid" {
+			fmt.Fprintf(w, `<script src="%s/vendor/marked.js" crossorigin="anonymous"></script>`, escOrigin)
+		}
+		if needHighlight {
+			fmt.Fprintf(w, `<script src="%s/vendor/lib/highlight.js" crossorigin="anonymous"></script>`, escOrigin)
+		}
+		if needMermaid {
+			fmt.Fprintf(w, `<script src="%s/vendor/mermaid.js" crossorigin="anonymous"></script>`, escOrigin)
+		}
 		if rev.Kind != "mermaid" && hasMath.MatchString(rev.Content) {
-			fmt.Fprintf(w, `<script src="%s/vendor/lib/katex.js" crossorigin="anonymous"></script><script>marked.use(window.__shartifactsMath)</script>`, html.EscapeString(origin))
+			fmt.Fprintf(w, `<script src="%s/vendor/lib/katex.js" crossorigin="anonymous"></script><script>marked.use(window.__shartifactsMath)</script>`, escOrigin)
 		}
 		// render turns fenced mermaid blocks into diagrams and highlights other code.
-		fmt.Fprintf(w, `<script>const source=%s;function render(root){root.querySelectorAll('code.language-mermaid').forEach(el=>{const p=document.createElement('pre');p.className='mermaid';p.textContent=el.textContent;el.parentNode.replaceWith(p)});root.querySelectorAll('pre code[class*="language-"]').forEach(el=>{const l=el.className.match(/language-(\S+)/)[1];if(hljs.getLanguage(l))hljs.highlightElement(el)})}</script>`, data)
+		fmt.Fprintf(w, `<script>const source=%s;function render(root){root.querySelectorAll('code.language-mermaid').forEach(el=>{const p=document.createElement('pre');p.className='mermaid';p.textContent=el.textContent;el.parentNode.replaceWith(p)});if(typeof hljs!=='undefined')root.querySelectorAll('pre code[class*="language-"]').forEach(el=>{const l=el.className.match(/language-(\S+)/)[1];if(hljs.getLanguage(l))hljs.highlightElement(el)})}</script>`, data)
 		switch rev.Kind {
 		case "markdown":
 			fmt.Fprint(w, `<main id="document"></main><script>document.getElementById('document').innerHTML=marked.parse(source);render(document.getElementById('document'))</script>`)
@@ -280,9 +294,11 @@ func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, rev store
 		case "slides":
 			fmt.Fprint(w, slidesDeck)
 		}
-		// Diagrams lay out while every slide is measurable; the deck then shows one at a time.
-		// They take the scheme's colors (Mermaid's neutral theme, or the dark tokens), and redraw from their source when it changes.
-		fmt.Fprint(w, `<script>{const deckEl=document.getElementById('deck');const scheme=()=>{const d=document.documentElement.dataset;return d.theme||d.scheme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')};let drawn;const draw=()=>{drawn=scheme();mermaid.initialize(Object.assign({startOnLoad:false,securityLevel:'strict'},drawn==='dark'?{theme:'base',themeVariables:{darkMode:true,background:'#1c1a19',primaryColor:'#2b2826',primaryTextColor:'#f5f1ee',primaryBorderColor:'#4a4441',secondaryColor:'#36322f',tertiaryColor:'#232120',lineColor:'#a69e98',textColor:'#cec6c1',noteBkgColor:'#36322f',edgeLabelBackground:'#1c1a19',clusterBkg:'#232120',clusterBorder:'#3c3734',noteTextColor:'#e9e3df',fontFamily:'Inter,sans-serif'}}:{theme:'neutral'}));document.querySelectorAll('pre.mermaid').forEach(p=>{if(p.dataset.source===undefined)p.dataset.source=p.textContent;else{p.textContent=p.dataset.source;p.removeAttribute('data-processed')}});deckEl&&deckEl.classList.add('measuring');mermaid.run().catch(e=>{(document.getElementById('document')||document.querySelector('.slide.active')||document.body).append(document.createTextNode(String(e)))}).finally(()=>deckEl&&deckEl.classList.remove('measuring'))};draw();document.addEventListener('shartifacts:scheme',()=>{if(scheme()!==drawn&&document.querySelector('pre.mermaid'))draw()})}</script>`)
+		if needMermaid {
+			// Diagrams lay out while every slide is measurable; the deck then shows one at a time.
+			// They take the scheme's colors (Mermaid's neutral theme, or the dark tokens), and redraw from their source when it changes.
+			fmt.Fprint(w, `<script>{const deckEl=document.getElementById('deck');const scheme=()=>{const d=document.documentElement.dataset;return d.theme||d.scheme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')};let drawn;const draw=()=>{drawn=scheme();mermaid.initialize(Object.assign({startOnLoad:false,securityLevel:'strict'},drawn==='dark'?{theme:'base',themeVariables:{darkMode:true,background:'#1c1a19',primaryColor:'#2b2826',primaryTextColor:'#f5f1ee',primaryBorderColor:'#4a4441',secondaryColor:'#36322f',tertiaryColor:'#232120',lineColor:'#a69e98',textColor:'#cec6c1',noteBkgColor:'#36322f',edgeLabelBackground:'#1c1a19',clusterBkg:'#232120',clusterBorder:'#3c3734',noteTextColor:'#e9e3df',fontFamily:'Inter,sans-serif'}}:{theme:'neutral'}));document.querySelectorAll('pre.mermaid').forEach(p=>{if(p.dataset.source===undefined)p.dataset.source=p.textContent;else{p.textContent=p.dataset.source;p.removeAttribute('data-processed')}});deckEl&&deckEl.classList.add('measuring');mermaid.run().catch(e=>{(document.getElementById('document')||document.querySelector('.slide.active')||document.body).append(document.createTextNode(String(e)))}).finally(()=>deckEl&&deckEl.classList.remove('measuring'))};draw();document.addEventListener('shartifacts:scheme',()=>{if(scheme()!==drawn&&document.querySelector('pre.mermaid'))draw()})}</script>`)
+		}
 	default:
 		// The title's extension names the language when it has one (server.py, app.tsx).
 		lang, _ := json.Marshal(strings.ToLower(strings.TrimPrefix(path.Ext(rev.Title), ".")))

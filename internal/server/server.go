@@ -2,6 +2,8 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LaneBirmingham/shartifacts/internal/auth"
@@ -90,12 +93,15 @@ type Server struct {
 	draftMu       sync.Mutex
 	drafts        map[string]draft
 	etags         sync.Map
+	staticAssets  sync.Map
 	errors        runtimeErrors
 	hub           *hub
 	hubOnce       sync.Once
 	handler       http.Handler
 	handlerOnce   sync.Once
 	search        searchCache
+	mcpCache      sync.Map
+	mcpCacheCount atomic.Int64
 	// code runs execute's code and codeSearch search's, in separate pools so that
 	// executes waiting on changes cannot keep a search from its turn.
 	code       codemode.Runner
@@ -137,6 +143,7 @@ func (s *Server) build() http.Handler {
 			return s.Store.DocReadable(artifact, path, store.Viewer{ReadOnly: true})
 		}
 		s.Store.OnChange(s.hub.changed)
+		s.Store.OnWorkspaceChange(s.hub.notifyWorkspace)
 		if s.Runtime == nil {
 			s.Runtime = &runner.Local{Dir: s.Store.AppsDir()}
 		}
@@ -184,6 +191,7 @@ func (s *Server) build() http.Handler {
 	})
 	mux.HandleFunc("POST /api/media", s.uploadMedia)
 	mux.HandleFunc("GET /media/{id}", func(w http.ResponseWriter, r *http.Request) { s.serveMedia(w, r, r.PathValue("id")) })
+	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /api/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		// The library by default; ?archived=only is the archive, ?archived=include both.
 		f, e := store.ParseArchiveFilter(r.URL.Query().Get("archived"))
@@ -205,7 +213,16 @@ func (s *Server) build() http.Handler {
 	})
 	mux.HandleFunc("GET /api/artifacts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		a, e := s.Store.Get(r.PathValue("id"))
-		respond(w, 200, a, e)
+		if e != nil {
+			respond(w, 200, a, e)
+			return
+		}
+		if v := r.URL.Query().Get("version"); v != "" {
+			out, err := projectArtifact(a, v)
+			respond(w, 200, out, err)
+			return
+		}
+		respond(w, 200, a, nil)
 	})
 	mux.HandleFunc("PUT /api/artifacts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var in store.Input
@@ -213,6 +230,13 @@ func (s *Server) build() http.Handler {
 			return
 		}
 		a, e := s.Store.Save(r.PathValue("id"), in)
+		if e == nil {
+			if v := r.URL.Query().Get("version"); v != "" {
+				out, err := projectArtifact(a, v)
+				respond(w, 200, out, err)
+				return
+			}
+		}
 		respond(w, 200, a, e)
 	})
 	mux.HandleFunc("DELETE /api/artifacts/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -351,19 +375,32 @@ func (s *Server) build() http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/vendor/") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-			// Libraries reload with every preview; let the browser revalidate instead.
-			if tag := s.etag(r.URL.Path); tag != "" {
-				w.Header().Set("Cache-Control", "no-cache")
-				w.Header().Set("ETag", tag)
-			}
 		}
-		// The manifest's type is not in every platform's mime table, and a phone that
-		// installed the app should pick up changes to it, so say both and revalidate.
-		if r.URL.Path == "/manifest.webmanifest" {
-			w.Header().Set("Content-Type", "application/manifest+json")
-			if tag := s.etag(r.URL.Path); tag != "" {
-				w.Header().Set("Cache-Control", "no-cache")
-				w.Header().Set("ETag", tag)
+		// Static embedded assets never change while running: serve them with an ETag for
+		// 304 revalidation and cached pre-compressed gzip when accepted.
+		if a := s.staticAsset(r.URL.Path); a != nil {
+			if r.URL.Path == "/manifest.webmanifest" {
+				w.Header().Set("Content-Type", "application/manifest+json")
+			} else if a.contentType != "" {
+				w.Header().Set("Content-Type", a.contentType)
+			}
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", a.etag)
+			if len(a.gzip) > 0 {
+				w.Header().Add("Vary", "Accept-Encoding")
+			}
+			if etagMatches(r.Header.Get("If-None-Match"), a.etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if len(a.gzip) > 0 && r.Header.Get("Range") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(a.gzip)))
+				w.WriteHeader(http.StatusOK)
+				if r.Method != "HEAD" {
+					w.Write(a.gzip)
+				}
+				return
 			}
 		}
 		files.ServeHTTP(w, r)
@@ -412,18 +449,80 @@ func (s *Server) serveFileArtifact(w http.ResponseWriter, r *http.Request, rev s
 	http.ServeFile(w, r, path)
 }
 
-func (s *Server) etag(path string) string {
-	if v, ok := s.etags.Load(path); ok {
-		return v.(string)
+type cachedAsset struct {
+	etag        string
+	contentType string
+	gzip        []byte
+}
+
+func compressibleExt(ext string) bool {
+	switch ext {
+	case ".js", ".css", ".svg", ".json", ".webmanifest", ".txt", ".map":
+		return true
 	}
-	b, e := fs.ReadFile(s.Web, strings.TrimPrefix(path, "/"))
-	if e != nil {
-		return ""
+	return false
+}
+
+// staticAsset computes and caches an embedded file's ETag and (for compressible files)
+// pre-compressed gzip bytes once per path, so repeat requests cost zero compression CPU.
+func (s *Server) staticAsset(urlPath string) *cachedAsset {
+	if v, ok := s.staticAssets.Load(urlPath); ok {
+		a, _ := v.(*cachedAsset)
+		return a
+	}
+	name := strings.TrimPrefix(urlPath, "/")
+	if name == "" || !fs.ValidPath(name) {
+		return nil
+	}
+	info, err := fs.Stat(s.Web, name)
+	if err != nil || info.IsDir() {
+		return nil
+	}
+	b, err := fs.ReadFile(s.Web, name)
+	if err != nil {
+		return nil
 	}
 	sum := sha256.Sum256(b)
 	tag := `"` + hex.EncodeToString(sum[:12]) + `"`
-	s.etags.Store(path, tag)
-	return tag
+	ext := strings.ToLower(path.Ext(name))
+	ct := mime.TypeByExtension(ext)
+	if ct == "" {
+		ct = http.DetectContentType(b)
+	}
+	var gz []byte
+	if len(b) >= 1024 && compressibleExt(ext) {
+		var buf bytes.Buffer
+		w, err := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
+		if err == nil {
+			if _, werr := w.Write(b); werr == nil && w.Close() == nil && buf.Len() < len(b) {
+				gz = buf.Bytes()
+			}
+		}
+	}
+	a := &cachedAsset{etag: tag, contentType: ct, gzip: gz}
+	actual, _ := s.staticAssets.LoadOrStore(urlPath, a)
+	s.etags.Store(urlPath, tag)
+	return actual.(*cachedAsset)
+}
+
+func etagMatches(header, tag string) bool {
+	if header == "" || tag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" || p == tag || strings.TrimPrefix(p, "W/") == tag {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) etag(path string) string {
+	if a := s.staticAsset(path); a != nil {
+		return a.etag
+	}
+	return ""
 }
 
 // dotSegments reports whether a decoded URL path has a "." or ".." segment.
@@ -473,10 +572,70 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, media, e)
 }
 
+// apiRevision projects a store.Revision for ?version= requests, omitting heavy content
+// and files from revisions the caller did not ask for while keeping version headers intact.
+type apiRevision struct {
+	Version   int               `json:"version"`
+	Title     string            `json:"title"`
+	Kind      string            `json:"kind"`
+	Content   string            `json:"content,omitempty"`
+	Files     map[string]string `json:"files,omitempty"`
+	Note      string            `json:"note"`
+	CreatedAt time.Time         `json:"created_at"`
+	Omitted   bool              `json:"omitted,omitempty"`
+}
+
+type apiArtifact struct {
+	ID           string          `json:"id"`
+	CreatedAt    time.Time       `json:"created_at"`
+	Description  string          `json:"description,omitempty"`
+	Icon         string          `json:"icon,omitempty"`
+	Tags         []string        `json:"tags,omitempty"`
+	Owner        string          `json:"owner,omitempty"`
+	Capabilities json.RawMessage `json:"capabilities,omitempty"`
+	Pinned       bool            `json:"pinned,omitempty"`
+	ArchivedAt   time.Time       `json:"archived_at,omitzero"`
+	Revisions    []apiRevision   `json:"revisions"`
+}
+
+// projectArtifact returns a with full content/files only for the requested version (and
+// the latest revision, so workspace restores know which supporting files to replace).
+func projectArtifact(a store.Artifact, raw string) (apiArtifact, error) {
+	latest := len(a.Revisions)
+	want := latest
+	if raw != "latest" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 {
+			return apiArtifact{}, store.ErrNotFound
+		}
+		if v <= latest {
+			want = v
+		}
+	}
+	revs := make([]apiRevision, latest)
+	for i, r := range a.Revisions {
+		v := i + 1
+		if v == want || v == latest {
+			revs[i] = apiRevision{Version: r.Version, Title: r.Title, Kind: r.Kind, Content: r.Content, Files: r.Files, Note: r.Note, CreatedAt: r.CreatedAt}
+		} else {
+			revs[i] = apiRevision{Version: r.Version, Title: r.Title, Kind: r.Kind, Note: r.Note, CreatedAt: r.CreatedAt, Omitted: true}
+		}
+	}
+	return apiArtifact{
+		ID: a.ID, CreatedAt: a.CreatedAt, Description: a.Description, Icon: a.Icon,
+		Tags: a.Tags, Owner: a.Owner, Capabilities: a.Capabilities, Pinned: a.Pinned,
+		ArchivedAt: a.ArchivedAt, Revisions: revs,
+	}, nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	var buf bytes.Buffer
+	e := json.NewEncoder(&buf)
+	e.SetEscapeHTML(false)
+	e.Encode(v)
+	w.Write(buf.Bytes())
 }
 func respond(w http.ResponseWriter, status int, v any, e error) {
 	if e != nil {

@@ -30,15 +30,28 @@ window.React = React; window.ReactDOM = ReactDOM; window.ReactDOMClient = ReactD
   define: { "process.env.NODE_ENV": '"production"' },
   legalComments: "linked",
 });
+await rm("web/vendor/documents.js", { force: true });
+await rm("web/vendor/documents.js.LEGAL.txt", { force: true });
 await build({
   stdin: {
-    contents: `import {marked} from 'marked'; import mermaid from 'mermaid'; window.marked = marked; window.mermaid = mermaid;`,
+    contents: `import {marked} from 'marked'; window.marked = marked;`,
     resolveDir: process.cwd(),
   },
   bundle: true,
   minify: true,
   format: "iife",
-  outfile: "web/vendor/documents.js",
+  outfile: "web/vendor/marked.js",
+  legalComments: "linked",
+});
+await build({
+  stdin: {
+    contents: `import mermaid from 'mermaid'; window.mermaid = mermaid;`,
+    resolveDir: process.cwd(),
+  },
+  bundle: true,
+  minify: true,
+  format: "iife",
+  outfile: "web/vendor/mermaid.js",
   legalComments: "linked",
 });
 

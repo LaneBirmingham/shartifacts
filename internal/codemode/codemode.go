@@ -122,6 +122,98 @@ type Runner struct {
 
 	once  sync.Once
 	slots chan struct{}
+	// standby holds at most one pre-warmed, never-used child process so sequential runs
+	// skip fork/exec startup latency while preserving strict one-process-per-run isolation.
+	standbyMu sync.Mutex
+	standby   *warmChild
+}
+
+type warmChild struct {
+	self   string
+	memory int64
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr *headBuffer
+	expire *time.Timer
+}
+
+const standbyIdle = 30 * time.Second
+
+func (r *Runner) spawnChild(self string, memory int64) (*warmChild, error) {
+	cmd := exec.Command(self, ChildArg)
+	// The child gets no environment to leak: nothing the server was started with, such as
+	// an API key, is there for code to find. GOMEMLIMIT makes its collector work hard as it
+	// nears the limit, before the watchdog stops it at the limit itself.
+	cmd.Env = []string{"GOMAXPROCS=2", "GOMEMLIMIT=" + strconv.FormatInt(memory, 10), "GOTRACEBACK=none"}
+	cmd.SysProcAttr = procAttr()
+	stderr := &headBuffer{max: 4 << 10}
+	cmd.Stderr = stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("starting the code sandbox: %w", err)
+	}
+	return &warmChild{self: self, memory: memory, cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+}
+
+func (r *Runner) acquireChild(self string, memory int64) (*warmChild, error) {
+	r.standbyMu.Lock()
+	w := r.standby
+	if w != nil && w.self == self && w.memory == memory {
+		r.standby = nil
+		if w.expire != nil {
+			w.expire.Stop()
+		}
+		r.standbyMu.Unlock()
+		return w, nil
+	}
+	r.standbyMu.Unlock()
+	return r.spawnChild(self, memory)
+}
+
+func (r *Runner) warmNext(self string, memory int64) {
+	if memory != DefaultLimits.Memory {
+		return
+	}
+	r.standbyMu.Lock()
+	if r.standby != nil {
+		r.standbyMu.Unlock()
+		return
+	}
+	r.standbyMu.Unlock()
+	w, err := r.spawnChild(self, memory)
+	if err != nil {
+		return
+	}
+	r.standbyMu.Lock()
+	if r.standby != nil {
+		r.standbyMu.Unlock()
+		w.stdin.Close()
+		w.cmd.Process.Kill()
+		w.cmd.Wait()
+		return
+	}
+	w.expire = time.AfterFunc(standbyIdle, func() {
+		r.standbyMu.Lock()
+		if r.standby == w {
+			r.standby = nil
+			r.standbyMu.Unlock()
+			w.stdin.Close()
+			w.cmd.Wait()
+			return
+		}
+		r.standbyMu.Unlock()
+	})
+	r.standby = w
+	r.standbyMu.Unlock()
 }
 
 // The wire between the processes is one JSON message per line. The child sends log, call,
@@ -204,26 +296,23 @@ func (r *Runner) Run(ctx context.Context, job Job, call Call) (*Result, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, lim.Wall)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, self, ChildArg)
-	// The child gets no environment to leak: nothing the server was started with, such as
-	// an API key, is there for code to find. GOMEMLIMIT makes its collector work hard as it
-	// nears the limit, before the watchdog stops it at the limit itself.
-	cmd.Env = []string{"GOMAXPROCS=2", "GOMEMLIMIT=" + strconv.FormatInt(lim.Memory, 10), "GOTRACEBACK=none"}
-	cmd.SysProcAttr = procAttr()
-	stderr := &headBuffer{max: 4 << 10}
-	cmd.Stderr = stderr
-	stdin, err := cmd.StdinPipe()
+	child, err := r.acquireChild(self, lim.Memory)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting the code sandbox: %w", err)
-	}
+	go r.warmNext(self, lim.Memory)
+	cmd, stdin, stdout, stderr := child.cmd, child.stdin, child.stdout, child.stderr
+	doneRun := make(chan struct{})
+	go func() {
+		select {
+		case <-runCtx.Done():
+			cmd.Process.Kill()
+		case <-doneRun:
+		}
+	}()
 	defer func() {
+		close(doneRun)
+		stdin.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
 	}()

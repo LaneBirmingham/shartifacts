@@ -72,8 +72,16 @@ func (w *wire) call(op string, args json.RawMessage) (message, error) {
 }
 
 func child(stdin io.Reader, stdout io.Writer) error {
+	go watchParent()
+	// Pre-initialize the goja VM while waiting for the job line so a warm standby child
+	// has zero VM setup cost once a job arrives.
+	vm := goja.New()
+	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	w := &wire{r: bufio.NewReaderSize(stdin, 1<<20), w: bufio.NewWriterSize(stdout, 64<<10)}
 	line, err := readLine(w.r, maxLine)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -88,13 +96,7 @@ func child(stdin io.Reader, stdout io.Writer) error {
 	if job.WallMs > 0 {
 		time.AfterFunc(time.Duration(job.WallMs)*time.Millisecond+2*time.Second, func() { os.Exit(exitWall) })
 	}
-	go watchParent()
-	r := &run{wire: w, vm: goja.New(), maxCalls: job.Calls}
-	// eval and new Function compile with the runtime's options, and by default those load
-	// the source map a sourceMappingURL comment names from a file path: code could probe
-	// the server's files, or block on a FIFO. The program itself is compiled with
-	// noSourceMapFiles.
-	r.vm.SetParserOptions(parser.WithDisableSourceMaps)
+	r := &run{wire: w, vm: vm, maxCalls: job.Calls}
 	r.cpu = newBudget(time.Duration(job.CPUms)*time.Millisecond, func() {
 		r.vm.Interrupt(fmt.Sprintf("the code ran JavaScript for more than %s (waiting on operations and timers does not count)", time.Duration(job.CPUms)*time.Millisecond))
 	}, func() {

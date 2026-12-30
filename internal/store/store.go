@@ -1,12 +1,14 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -191,10 +194,17 @@ type Store struct {
 	// DefaultKeepVersions). Set it before serving.
 	KeepVersions int
 
-	mu      sync.Mutex
-	dir     string
-	items   map[string]Artifact
-	uploads map[string]MediaUpload
+	mu    sync.RWMutex
+	dir   string
+	items map[string]Artifact
+	// searchGen increments on every artifact or comment change so the search cache can
+	// return its immutable index in O(1) when nothing changed.
+	searchGen atomic.Uint64
+	// baseRevs records how many leading revisions of each artifact live inside <id>.json
+	// (1 for newly created artifacts, or all historical revisions of a legacy single-file
+	// artifact). Newer revisions are appended to revisions/<id>.jsonl so saves stay O(1).
+	baseRevs map[string]int
+	uploads  map[string]MediaUpload
 	// writing holds a lock per artifact, guarded by mu, that serializes the writes to that
 	// artifact's file. A save encodes and syncs the file holding only it, so a large
 	// artifact's history never holds up every other request behind mu. It is taken before
@@ -211,9 +221,10 @@ type Store struct {
 	assets     map[string][]Asset
 	assetOwner map[string]string
 	// dbMu guards the document databases; it may take mu, never the reverse.
-	dbMu     sync.Mutex
-	dbs      map[string]*docDB
-	onChange ChangeFunc
+	dbMu              sync.Mutex
+	dbs               map[string]*docDB
+	onChange          ChangeFunc
+	onWorkspaceChange WorkspaceChangeFunc
 	// apps, appShares (token to app id), appLabels (hostname label, current or former, to
 	// app id) and appStates are guarded by mu.
 	apps      map[string]App
@@ -228,7 +239,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, items: map[string]Artifact{}, writing: map[string]*sync.Mutex{}}
+	s := &Store{dir: dir, items: map[string]Artifact{}, baseRevs: map[string]int{}, writing: map[string]*sync.Mutex{}}
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
 		return nil, err
@@ -245,6 +256,12 @@ func Open(dir string) (*Store, error) {
 		if a.ID == "" || filepath.Base(f) != a.ID+".json" || len(a.Revisions) == 0 {
 			return nil, fmt.Errorf("invalid artifact file %s", f)
 		}
+		baseCount := len(a.Revisions)
+		if appended, e := readRevisionLog(s.revisionsPath(a.ID)); e != nil {
+			return nil, fmt.Errorf("read revisions for %s: %w", a.ID, e)
+		} else if len(appended) > 0 {
+			a.Revisions = append(a.Revisions, appended...)
+		}
 		for i, r := range a.Revisions {
 			if r.Version != i+1 {
 				return nil, fmt.Errorf("invalid revision in %s", f)
@@ -257,6 +274,7 @@ func Open(dir string) (*Store, error) {
 			}
 		}
 		s.items[a.ID] = a
+		s.baseRevs[a.ID] = baseCount
 	}
 	if err = s.loadComments(); err != nil {
 		return nil, err
@@ -390,10 +408,14 @@ func (f ArchiveFilter) Includes(archived bool) bool {
 	return !archived
 }
 
+// SearchGeneration returns a counter that increases whenever any artifact or comment
+// changes, letting the search cache skip rescanning unchanged libraries.
+func (s *Store) SearchGeneration() uint64 { return s.searchGen.Load() }
+
 // List returns the artifacts the filter includes, most recently updated first.
 func (s *Store) List(f ArchiveFilter) []Summary {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]Summary, 0, len(s.items))
 	for _, a := range s.items {
 		if f.Includes(!a.ArchivedAt.IsZero()) {
@@ -416,8 +438,8 @@ func (s *Store) summary(a Artifact) Summary {
 		Description: a.Description, Icon: a.Icon, Tags: a.Tags, Pinned: a.Pinned, ArchivedAt: a.ArchivedAt, OpenComments: s.openThreads(a.ID), Comments: len(s.comments[a.ID])}
 }
 func (s *Store) Get(id string) (Artifact, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	a, ok := s.items[id]
 	if !ok {
 		return Artifact{}, ErrNotFound
@@ -477,9 +499,9 @@ func (s *Store) save(id string, in Input) (Artifact, error) {
 		// built and written from this copy without holding mu.
 		defer s.lockWrites(id)()
 		var ok bool
-		s.mu.Lock()
+		s.mu.RLock()
 		a, ok = s.items[id]
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		if !ok {
 			return a, ErrNotFound
 		}
@@ -533,18 +555,23 @@ func (s *Store) save(id string, in Input) (Artifact, error) {
 	if len(files) == 0 {
 		files = nil
 	}
-	a.Revisions = append(append([]Revision(nil), a.Revisions...), Revision{Version: len(a.Revisions) + 1, Title: strings.TrimSpace(in.Title), Kind: in.Kind, Content: in.Content, Files: files, Note: in.Note, CreatedAt: time.Now().UTC()})
+	rev := Revision{Version: len(a.Revisions) + 1, Title: strings.TrimSpace(in.Title), Kind: in.Kind, Content: in.Content, Files: files, Note: in.Note, CreatedAt: time.Now().UTC()}
+	a.Revisions = append(append([]Revision(nil), a.Revisions...), rev)
+	metaChanged := false
 	if in.Description != nil {
 		a.Description = strings.TrimSpace(*in.Description)
+		metaChanged = true
 	}
 	if in.Icon != nil {
 		a.Icon = strings.ToLower(strings.TrimSpace(*in.Icon))
+		metaChanged = true
 	}
 	if in.Tags != nil {
 		a.Tags = *in.Tags
 		if len(a.Tags) == 0 {
 			a.Tags = nil
 		}
+		metaChanged = true
 	}
 	if in.Capabilities != nil {
 		if string(in.Capabilities) == "null" {
@@ -552,24 +579,32 @@ func (s *Store) save(id string, in Input) (Artifact, error) {
 		} else {
 			a.Capabilities = in.Capabilities
 		}
+		metaChanged = true
 	}
 	if len(a.Revisions) == 1 {
 		a.Owner = in.Owner
+		return s.writeCreate(a)
 	}
-	return s.write(a)
+	return s.appendRevision(a, rev, metaChanged)
 }
 
 // SetPinned pins or unpins an artifact without adding a revision.
 func (s *Store) SetPinned(id string, pinned bool) (Artifact, error) {
-	defer s.lockWrites(id)()
+	unlock := s.lockWrites(id)
 	s.mu.Lock()
 	a, ok := s.items[id]
 	s.mu.Unlock()
 	if !ok {
+		unlock()
 		return Artifact{}, ErrNotFound
 	}
 	a.Pinned = pinned
-	return s.write(a)
+	a, err := s.writeMeta(a)
+	unlock()
+	if err == nil {
+		s.workspaceChanged("artifacts", id, "pinned", strconv.FormatBool(pinned))
+	}
+	return a, err
 }
 
 // SetArchived moves an artifact into the archive or back to the library, without adding a
@@ -592,7 +627,7 @@ func (s *Store) SetArchived(id string, archived bool) (Artifact, error) {
 	if archived {
 		a.ArchivedAt = time.Now().UTC()
 	}
-	a, err := s.write(a)
+	a, err := s.writeMeta(a)
 	unlock()
 	if err == nil {
 		s.changed(id, "archived", strconv.FormatBool(archived))
@@ -602,22 +637,61 @@ func (s *Store) SetArchived(id string, archived bool) (Artifact, error) {
 
 // lockWrites takes the artifact's write lock and returns its unlock. s.mu is not held.
 func (s *Store) lockWrites(id string) func() {
-	s.mu.Lock()
+	s.mu.RLock()
 	l := s.writing[id]
+	s.mu.RUnlock()
 	if l == nil {
-		l = &sync.Mutex{}
-		s.writing[id] = l
+		s.mu.Lock()
+		l = s.writing[id]
+		if l == nil {
+			l = &sync.Mutex{}
+			s.writing[id] = l
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	l.Lock()
 	return l.Unlock
 }
 
-// write persists a, then publishes it, and returns a copy the caller may change. The caller
-// holds the artifact's write lock (or a is new and unseen), and not s.mu: encoding and
-// syncing the file grow with the artifact's history.
-func (s *Store) write(a Artifact) (Artifact, error) {
-	b, err := encodeArtifact(a)
+func (s *Store) revisionsPath(id string) string {
+	return filepath.Join(s.dir, "revisions", id+".jsonl")
+}
+
+// readRevisionLog reads appended revisions from revisions/<id>.jsonl. Missing files return
+// nil, nil.
+func readRevisionLog(path string) ([]Revision, error) {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64<<10)
+	var out []Revision
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var rev Revision
+			if uerr := json.Unmarshal(line, &rev); uerr != nil {
+				return nil, uerr
+			}
+			out = append(out, rev)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// writeCreate persists a brand-new 1-revision artifact to <id>.json and publishes it.
+func (s *Store) writeCreate(a Artifact) (Artifact, error) {
+	b, err := encodeJSON(a)
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -626,19 +700,106 @@ func (s *Store) write(a Artifact) (Artifact, error) {
 	}
 	s.mu.Lock()
 	s.items[a.ID] = a
+	s.baseRevs[a.ID] = len(a.Revisions)
+	s.searchGen.Add(1)
 	s.mu.Unlock()
 	a.Revisions = append([]Revision(nil), a.Revisions...)
 	return a, nil
 }
 
-// encodeArtifact is an artifact file: compact, and with < > & written as they are rather
-// than as \u003c-style escapes, which make an HTML artifact's history a third larger on
-// disk and slower to write. Files written either way read the same.
-func encodeArtifact(a Artifact) ([]byte, error) {
+// writeMeta rewrites <id>.json keeping only its baseRevs leading revisions (since newer
+// ones live in revisions/<id>.jsonl), then publishes a. Caller holds the artifact's write
+// lock and not s.mu.
+func (s *Store) writeMeta(a Artifact) (Artifact, error) {
+	s.mu.RLock()
+	base := s.baseRevs[a.ID]
+	s.mu.RUnlock()
+	if base <= 0 || base > len(a.Revisions) {
+		base = len(a.Revisions)
+	}
+	onDisk := a
+	onDisk.Revisions = a.Revisions[:base]
+	b, err := encodeJSON(onDisk)
+	if err != nil {
+		return Artifact{}, err
+	}
+	if err = writeAtomic(s.dir, filepath.Join(s.dir, a.ID+".json"), b); err != nil {
+		return Artifact{}, err
+	}
+	s.mu.Lock()
+	s.items[a.ID] = a
+	s.searchGen.Add(1)
+	s.mu.Unlock()
+	a.Revisions = append([]Revision(nil), a.Revisions...)
+	return a, nil
+}
+
+// appendRevision appends rev to revisions/<id>.jsonl so saving a new revision is O(1)
+// regardless of history depth. If artifact metadata also changed, <id>.json is updated
+// atomically too; any failure rolls the log back to its prior size.
+func (s *Store) appendRevision(a Artifact, rev Revision, metaChanged bool) (Artifact, error) {
+	line, err := encodeJSON(rev)
+	if err != nil {
+		return Artifact{}, err
+	}
+	revDir := filepath.Join(s.dir, "revisions")
+	if err = os.MkdirAll(revDir, 0700); err != nil {
+		return Artifact{}, err
+	}
+	logPath := s.revisionsPath(a.ID)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return Artifact{}, err
+	}
+	var origSize int64
+	if info, serr := f.Stat(); serr == nil {
+		origSize = info.Size()
+	}
+	_, werr := f.Write(line)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Truncate(logPath, origSize)
+		return Artifact{}, werr
+	}
+	if metaChanged {
+		s.mu.RLock()
+		base := s.baseRevs[a.ID]
+		s.mu.RUnlock()
+		if base <= 0 || base > len(a.Revisions)-1 {
+			base = len(a.Revisions) - 1
+		}
+		onDisk := a
+		onDisk.Revisions = a.Revisions[:base]
+		b, err := encodeJSON(onDisk)
+		if err != nil {
+			os.Truncate(logPath, origSize)
+			return Artifact{}, err
+		}
+		if err = writeAtomic(s.dir, filepath.Join(s.dir, a.ID+".json"), b); err != nil {
+			os.Truncate(logPath, origSize)
+			return Artifact{}, err
+		}
+	}
+	s.mu.Lock()
+	s.items[a.ID] = a
+	s.searchGen.Add(1)
+	s.mu.Unlock()
+	a.Revisions = append([]Revision(nil), a.Revisions...)
+	return a, nil
+}
+
+// encodeJSON writes compact JSON with a trailing newline and without \u003c-style HTML
+// escapes, which make HTML/JSX source larger on disk and slower to write.
+func encodeJSON(v any) ([]byte, error) {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)
-	if err := e.Encode(a); err != nil {
+	if err := e.Encode(v); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
@@ -683,7 +844,13 @@ func (s *Store) remove(id string, check func(Artifact) error) error {
 		s.mu.Unlock()
 		return e
 	}
+	if e := os.Remove(s.revisionsPath(id)); e != nil && !os.IsNotExist(e) {
+		s.mu.Unlock()
+		return e
+	}
 	delete(s.items, id)
+	delete(s.baseRevs, id)
+	s.searchGen.Add(1)
 	// Anyone already waiting on the write lock finds the artifact gone.
 	delete(s.writing, id)
 	delete(s.comments, id)
