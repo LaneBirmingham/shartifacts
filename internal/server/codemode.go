@@ -17,9 +17,10 @@ import (
 )
 
 // The tool lists /mcp can offer. Code mode, the default, is Cloudflare's design
-// (https://blog.cloudflare.com/code-mode-mcp/): two tools, search and execute, in place of
-// one per operation, so a connection costs an agent a fraction of the context and one
-// execute can do the work of many tool calls. Tools mode is one tool per operation, for
+// (https://blog.cloudflare.com/code-mode-mcp/): search and execute in place of one tool
+// per operation, so a connection costs an agent a fraction of the context and one execute
+// can do the work of many tool calls. get_design_system is a tool there too, the one
+// exception (see codeServer). Tools mode is one tool per operation, for
 // clients that cannot write code or would rather not.
 const (
 	mcpCode  = "code"
@@ -40,11 +41,11 @@ func (s *Server) mcpMode(r *http.Request) (string, error) {
 	case mcpTools:
 		return mcpTools, nil
 	}
-	return "", fmt.Errorf("unknown MCP mode %q: use mode=code (search and execute) or mode=tools (one tool per operation)", mode)
+	return "", fmt.Errorf("unknown MCP mode %q: use mode=code (search, execute and get_design_system) or mode=tools (one tool per operation)", mode)
 }
 
 // codeModeSummary is the line code mode adds to the instructions every connection gets.
-const codeModeSummary = "Two tools: execute runs an async JavaScript arrow function in a sandbox where each operation named here is a method of shartifacts, e.g. async () => (await shartifacts.list_artifacts({limit: 5})).artifacts.map(a => a.title); chain calls in one run and return only what you need. search runs one against spec to look up an operation's inputs (spec.operations.update_artifact.signature) or the guide (spec.guide)."
+const codeModeSummary = "Three tools: execute runs an async JavaScript arrow function in a sandbox where each operation named here is a method of shartifacts, e.g. async () => (await shartifacts.list_artifacts({limit: 5})).artifacts.map(a => a.title); chain calls in one run and return only what you need. search runs one against spec to look up an operation's inputs (spec.operations.update_artifact.signature) or the guide (spec.guide). get_design_system is called directly, or in execute."
 
 // maxCodeResult bounds what one search or execute returns: what an agent asks for is what
 // enters its context, and past this much it asked for too much.
@@ -100,6 +101,22 @@ func (s *Server) codeServer(m *mcp.Server, ts *toolset, guide string) *mcp.Serve
 		d := &dispatcher{ops: ts.byName}
 		res, err := s.code.Run(ctx, codemode.Job{Code: in.Code, API: "shartifacts", Ops: names}, d.call)
 		return codeResult(res, err)
+	})
+	// get_design_system is the one deliberate exception to "search and execute only". It
+	// carries a rule an agent must meet before it writes a page, and some clients never show
+	// their model the server's instructions: as a bare name in execute's list, agents passed
+	// it over and made up styles of their own. It stays a method in execute as well.
+	design := ts.byName["get_design_system"]
+	tool := *design.tool
+	tool.Description += " In execute, shartifacts.get_design_system() resolves to the same text, so your code can copy the starter's <style> element into the page it creates without you retyping it."
+	m.AddTool(&tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, _, err := design.invoke(ctx, req.Params.Arguments)
+		if err != nil {
+			// The tool's error, which the model sees, not the protocol's.
+			res = &mcp.CallToolResult{}
+			res.SetError(err)
+		}
+		return res, nil
 	})
 	return m
 }

@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+
+### Fixed
+
+- **Agents see the design system again** ([docs/agents.md](docs/agents.md#the-design-system)). Code mode left `get_design_system` as a bare name in `execute`'s list, and its rule in instructions that some clients never show their model, so new pages came out in made-up styles. It is now a tool of its own beside `search` and `execute`, and its description says to call it before making a new visual artifact, unless the person asks for another look, and to keep the design of an artifact being edited. It still works inside `execute`, where code can put the stylesheet into a page without the agent retyping it.
+
 ### Changed
 
 - **A tidier workspace, built around what gets opened** ([docs/artifacts.md](docs/artifacts.md#the-library), [docs/apps.md](docs/apps.md)). The library runs by day with a dot on what is new, earlier builds of a release fold under the newest, and artifacts gather into projects by their tags (`project-<name>` puts one in a project outright). The home page is the latest pages and the projects; the welcome page is gone. An open artifact gets the whole window, with **Share** and one **⋯** menu for details, versions, comments, source and editing. **Public link** is now a switch in the Share menu. Up to 900 pixels wide the list is the home page, with no drawer. The apps page is cards with when each was deployed, quiet apps fold into **Demos and experiments**, and new app, ports, runtime and theme are in its **⋯** menu.
+- **Faster throughout.** Open pages hear about changes over server-sent events (`GET /api/events`) instead of polling every few seconds, so an agent's update shows in tens of milliseconds. Saving a version no longer slows down as an artifact's history grows, code mode and MCP calls start faster, an app's frontend and backend build side by side with unchanged frontends reused, and Mermaid and code highlighting load only on pages that use them.
 - `GET /api/apps` and `get_app` give each app's `deployed_at`, when its live version was deployed.
 
 ## 2026.11.26

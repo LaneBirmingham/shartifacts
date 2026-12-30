@@ -612,7 +612,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		})
 	}
 
-	addTool(m, &mcp.Tool{Name: "get_design_system", Description: "Get the default artifact design: rules plus an HTML starter that embeds the shared CSS."}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "get_design_system", Description: "Get the default artifact design: rules plus an HTML starter that embeds the shared CSS. Call it before making any new visual artifact (a page, report, dashboard, slides or React UI) and build on it, unless the person asks for another look. When editing an existing artifact, keep the design it has.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
 		css, e := fs.ReadFile(s.Web, "design-system.css")
 		if e != nil {
 			return nil, nil, fmt.Errorf("design system unavailable: %w", e)
