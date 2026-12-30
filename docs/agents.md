@@ -75,13 +75,13 @@ In configuration files, add the header next to the URL: `"headers": {"Authorizat
 
 Tokens can do everything in the workspace except manage the password and tokens. Media upload URLs that tools hand out to an agent's shell carry a signed grant instead of the token, which lasts an hour, or until the token is revoked; `list_media` gives a fresh one. When an agent calls an app's backend with its token (`curl …/run/ID/live/api/…`), shartifacts removes the token before the backend sees the request.
 
-The server uses the official Go MCP SDK in stateless JSON-response mode. No SSE subscription or session ID is needed (only a token, once sign-in is on), and it accepts the current protocol and older SDK-negotiated initializations. When it starts, an agent receives short instructions: the two tools of [code mode](#code-mode), the artifact kinds, that updates need `base_version`, what sandboxed previews refuse, where the design system and the media upload URL are, how to archive, and where links point. The full guide (libraries and the capability runtime, supporting files, search, comments, tidying up, media, apps and design) is `spec.guide` in `search`, and the MCP resource `shartifacts://guide`, which an agent reads with `resources/read` when it needs more. A prompt such as *"make me a packing checklist in shartifacts"* is still enough.
+The server uses the official Go MCP SDK in stateless JSON-response mode. No SSE subscription or session ID is needed (only a token, once sign-in is on), and it accepts the current protocol and older SDK-negotiated initializations. When it starts, an agent receives short instructions: the tools of [code mode](#code-mode), the artifact kinds, that updates need `base_version`, what sandboxed previews refuse, where the design system and the media upload URL are, how to archive, and where links point. The full guide (libraries and the capability runtime, supporting files, search, comments, tidying up, media, apps and design) is `spec.guide` in `search`, and the MCP resource `shartifacts://guide`, which an agent reads with `resources/read` when it needs more. A prompt such as *"make me a packing checklist in shartifacts"* is still enough.
 
 Links that tools hand out for people use `SHARTIFACTS_PUBLIC_ORIGIN` when it is set, so an agent connected by LAN address still gives you `https://…` links you can open anywhere on your tailnet.
 
 ## Code mode
 
-By default an agent gets two tools, `search` and `execute`, rather than one per operation: the design Cloudflare calls [Code Mode](https://blog.cloudflare.com/code-mode-mcp/). Each takes `code`, a JavaScript async arrow function. `search` runs it against a spec of every operation; `execute` runs it against the operations themselves, as methods of `shartifacts`. One `execute` can chain calls, loop over results and filter them, and returns only what the function returns, so neither the operations' descriptions nor their intermediate results pass through the agent's context. Connecting costs an agent about 1,000 tokens (the two tools and the instructions), where the 18 tools of tools mode cost about 5,500.
+By default an agent gets two tools for everything, `search` and `execute`, rather than one per operation, and [one more](#the-design-system) for the design system: the design Cloudflare calls [Code Mode](https://blog.cloudflare.com/code-mode-mcp/). Each takes `code`, a JavaScript async arrow function. `search` runs it against a spec of every operation; `execute` runs it against the operations themselves, as methods of `shartifacts`. One `execute` can chain calls, loop over results and filter them, and returns only what the function returns, so neither the operations' descriptions nor their intermediate results pass through the agent's context. Connecting costs an agent about 1,200 tokens (the three tools and the instructions), where the 18 tools of tools mode cost about 5,500.
 
 **search** sees `spec`:
 
@@ -105,6 +105,15 @@ async () => {
 
 An operation is the tool of the same name: `execute` calls it on the connection's own tools-mode server, through an in-process MCP session, so it is validated, signed in and answered exactly as that tool would be.
 
+<a id="the-design-system"></a>**get_design_system** is the one operation that is a tool in code mode as well. Its description tells the agent to call it before making a new visual artifact, unless the person asks for another look, and to keep the design of an artifact it edits. The server's instructions say so too, but some clients never show those to their model, and agents that saw only the name in `execute`'s list made up styles of their own. It is still a method in `execute`, where code can put the stylesheet into a page without the agent retyping it:
+
+```js
+async () => {
+  const style = (await shartifacts.get_design_system()).match(/<style>[\s\S]*?<\/style>/)[0];
+  return shartifacts.create_artifact({ title: "Trip plan", kind: "html", content: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trip plan</title>${style}</head><body><main class="artifact-page"><h1>Trip plan</h1></main></body></html>` });
+}
+```
+
 **Results.** The function's return value comes back as the tool's text (a string as itself, anything else as JSON), followed by what it wrote with `console` as a second text block. When the code throws, does not parse, or runs out of time or memory, the result is an error with the message and stack lines that point at the agent's own code, and lists the operations it had called by then, so the agent knows what it already changed. Code may be statements instead of a function (they run as an async function's body) and may carry TypeScript annotations, which are stripped.
 
 **The sandbox.** Code runs in a child process, the shartifacts binary started again, holding a [goja](https://github.com/dop251/goja) JavaScript runtime. It has no network, files, environment or Node APIs, and source maps are read only from `data:` URLs, never from a path a `sourceMappingURL` comment names (in `eval` and `new Function` they are not read at all); `setTimeout`, `clearTimeout`, `atob` and `btoa` work. Operations are sent back to the server to run. A separate process makes the limits hard and keeps a crash away from the server:
@@ -126,7 +135,7 @@ An operation is the tool of the same name: `execute` calls it on the connection'
 
 ## Operations
 
-In code mode these are methods of `shartifacts` in `execute`; in tools mode, tools of the same names.
+In code mode these are methods of `shartifacts` in `execute` (and `get_design_system` is a tool too); in tools mode, tools of the same names.
 
 
 | Operation            | Input                                                                                              | Result                                                               |

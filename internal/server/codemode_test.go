@@ -67,8 +67,8 @@ func runCode(t *testing.T, h http.Handler, tool, code string) (string, string, b
 
 func TestCodeModeIsTheDefault(t *testing.T) {
 	h := testServer(t)
-	if got := toolNames(t, h, ""); strings.Join(got, ",") != "execute,search" {
-		t.Fatalf("code mode should offer search and execute: %v", got)
+	if got := toolNames(t, h, ""); strings.Join(got, ",") != "execute,get_design_system,search" {
+		t.Fatalf("code mode should offer search, execute and get_design_system: %v", got)
 	}
 	init := codeCall(t, h, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
 	instructions := init["instructions"].(string)
@@ -105,7 +105,7 @@ func TestCodeModeIsTheDefault(t *testing.T) {
 	if got := toolNames(t, tools2, ""); len(got) != 18 {
 		t.Fatalf("MCPMode tools: %v", got)
 	}
-	if got := toolNames(t, tools2, "?mode=code"); strings.Join(got, ",") != "execute,search" {
+	if got := toolNames(t, tools2, "?mode=code"); strings.Join(got, ",") != "execute,get_design_system,search" {
 		t.Fatalf("mode=code on a tools server: %v", got)
 	}
 }
@@ -188,6 +188,61 @@ func TestCodeModeExecute(t *testing.T) {
 	}
 	if text, _, _ := runCode(t, h, "execute", `async () => { await shartifacts.list_artifacts() }`); !strings.HasPrefix(text, "undefined") {
 		t.Fatalf("no return value: %s", text)
+	}
+}
+
+// The design system is a tool of its own in code mode, and its description carries the rule,
+// since not every client shows its model the server's instructions.
+func TestCodeModeOffersTheDesignSystem(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Store: st, Web: testServerWeb()}).Handler()
+	description := func(query string) string {
+		for _, tool := range codeCall(t, h, query, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)["tools"].([]any) {
+			if tool := tool.(map[string]any); tool["name"] == "get_design_system" {
+				return tool["description"].(string)
+			}
+		}
+		t.Fatalf("no get_design_system tool in %q", query)
+		return ""
+	}
+	for _, query := range []string{"", "?mode=tools"} {
+		for _, part := range []string{"before making any new visual artifact", "unless the person asks for another look", "keep the design it has"} {
+			if got := description(query); !strings.Contains(got, part) {
+				t.Fatalf("description in %q misses %q: %s", query, part, got)
+			}
+		}
+	}
+	if !strings.Contains(description(""), "shartifacts.get_design_system()") || strings.Contains(description("?mode=tools"), "execute") {
+		t.Fatal("only code mode should say execute has it too")
+	}
+
+	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_design_system","arguments":%s}}`
+	text := func(res map[string]any) string {
+		return res["content"].([]any)[0].(map[string]any)["text"].(string)
+	}
+	direct := codeCall(t, h, "", fmt.Sprintf(call, `{}`))
+	if direct["isError"] == true || !strings.Contains(text(direct), "<style>:root{}</style>") {
+		t.Fatalf("direct call: %v", direct)
+	}
+	if inside, _, isErr := runCode(t, h, "execute", `async () => shartifacts.get_design_system()`); isErr || inside != text(direct) {
+		t.Fatalf("execute should resolve to the same text: %s", inside)
+	}
+	// Arguments are validated as tools mode validates them, and a refusal is the tool's.
+	if bad := codeCall(t, h, "", fmt.Sprintf(call, `{"theme":"dark"}`)); bad["isError"] != true || !strings.Contains(text(bad), "validating") {
+		t.Fatalf("an unknown argument: %v", bad)
+	}
+	// What the description suggests: the stylesheet goes into a page without passing through
+	// the agent's context.
+	made, _, isErr := runCode(t, h, "execute", `async () => {
+		const style = (await shartifacts.get_design_system()).match(/<style>[\s\S]*?<\/style>/)[0]
+		const a = await shartifacts.create_artifact({title: "Styled", kind: "html", content: style + "<h1>Hi</h1>"})
+		return (await shartifacts.get_artifact({id: a.id})).revisions[0].content
+	}`)
+	if isErr || made != "<style>:root{}</style><h1>Hi</h1>" {
+		t.Fatalf("styled page: %s", made)
 	}
 }
 

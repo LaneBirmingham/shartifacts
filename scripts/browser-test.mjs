@@ -254,11 +254,12 @@ try {
     base + `/api/artifacts/${id}/download?version=2`,
   );
   assert.equal(await download.text(), updated);
-  // By default agents get code mode's two tools, and one execute does the work of several
+  // By default agents get code mode's tools (search and execute, plus the design system, the
+  // one operation that is a tool there too), and one execute does the work of several
   // tool calls: here it reads back the artifact the browser just restored.
   const coder = new Client({ name: "shartifacts-code-mode-test", version: "1.0.0" });
   await coder.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp")));
-  assert.deepEqual((await coder.listTools()).tools.map((t) => t.name).sort(), ["execute", "search"]);
+  assert.deepEqual((await coder.listTools()).tools.map((t) => t.name).sort(), ["execute", "get_design_system", "search"]);
   const signature = await coder.callTool({ name: "search", arguments: { code: "async () => spec.operations.update_artifact.signature" } });
   assert.match(signature.content[0].text, /base_version\?: number;/);
   const executed = await coder.callTool({
@@ -273,6 +274,9 @@ try {
   assert.ok(!executed.isError, executed.content[0].text);
   assert.deepEqual(JSON.parse(executed.content[0].text), { latest: 3, same: true });
   assert.equal(executed.content[1].text, "console:\nread " + id);
+  // The design tool answers directly, with the workspace's own stylesheet.
+  const codeDesign = await coder.callTool({ name: "get_design_system", arguments: {} });
+  assert.ok(!codeDesign.isError && codeDesign.content[0].text.includes(await readFile("web/design-system.css", "utf8")));
   await coder.close();
   // A separate, real MCP client exercises every tool of the classic list (mode=tools):
   // discovery, source reads, creation, update, and conflicts.

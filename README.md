@@ -93,7 +93,7 @@ claude mcp add --transport http shartifacts http://192.168.1.20:8080/mcp   # Cla
 codex mcp add shartifacts --url http://192.168.1.20:8080/mcp               # Codex
 ```
 
-Then ask your agent for something, such as *"make me an interactive packing checklist in shartifacts"* or *"build a small expenses app with a Go backend in shartifacts"*. [docs/agents.md](docs/agents.md) covers other clients, code mode (agents get two tools, `search` and `execute`, and write JavaScript against every operation) and the operations themselves.
+Then ask your agent for something, such as *"make me an interactive packing checklist in shartifacts"* or *"build a small expenses app with a Go backend in shartifacts"*. [docs/agents.md](docs/agents.md) covers other clients, code mode (agents get `search` and `execute`, and write JavaScript against every operation, plus `get_design_system`) and the operations themselves.
 
 ## Security in one paragraph
 
