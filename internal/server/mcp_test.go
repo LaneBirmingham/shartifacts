@@ -100,6 +100,43 @@ func TestMCPLinksUsePublicOrigin(t *testing.T) {
 	}
 }
 
+// Every operation that returns an artifact returns its link, on the address people use, so
+// an agent copies it instead of building one; in code mode, execute's own description says
+// so, for clients that do not show their model the instructions.
+func TestMCPArtifactURL(t *testing.T) {
+	const lan, public = "http://192.168.1.20:8080", "https://shartifacts.example.com"
+	for _, tc := range []struct{ public, want string }{{public + "/", public}, {"", lan}} {
+		s, h := appServer(t, nil)
+		s.PublicOrigin = tc.public
+		call := func(name string, args map[string]any) map[string]any {
+			t.Helper()
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+			res := mcpRequest(t, h, lan, string(b))
+			if res["isError"] == true {
+				t.Fatalf("%s: %v", name, res)
+			}
+			return res["structuredContent"].(map[string]any)
+		}
+		created := call("create_artifact", map[string]any{"title": "Packing list", "kind": "markdown", "content": "# Socks"})
+		id := created["id"].(string)
+		want := tc.want + "/a/" + id
+		for name, got := range map[string]any{
+			"create":           created["url"],
+			"update":           call("update_artifact", map[string]any{"id": id, "base_version": 1, "content": "# Socks, hat"})["url"],
+			"archive":          call("update_artifact", map[string]any{"id": id, "archived": true})["url"],
+			"restore":          call("update_artifact", map[string]any{"id": id, "archived": false})["url"],
+			"get":              call("get_artifact", map[string]any{"id": id})["url"],
+			"get with history": call("get_artifact", map[string]any{"id": id, "history": true})["url"],
+			"list":             call("list_artifacts", map[string]any{})["artifacts"].([]any)[0].(map[string]any)["url"],
+			"search":           call("search_artifacts", map[string]any{"query": "socks"})["results"].([]any)[0].(map[string]any)["url"],
+		} {
+			if got != want {
+				t.Errorf("public %q: %s url is %v, want %s", tc.public, name, got, want)
+			}
+		}
+	}
+}
+
 // The instructions are a summary; the full guide is a resource an agent reads on demand.
 // It must be listed, read in full with this connection's links and upload URL, and
 // refuse URIs it does not serve.

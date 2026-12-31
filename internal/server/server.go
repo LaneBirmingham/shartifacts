@@ -723,6 +723,13 @@ func (s *Server) linkBase(connected string) string {
 	return connected
 }
 
+// artifactURL is the link to an artifact that operations return beside its id, on the
+// linkBase address. Agents copy it as it is: some clients turn a link their model put
+// together itself into a search redirect, which opens nothing.
+func artifactURL(links, id string) string {
+	return links + "/a/" + id
+}
+
 // sandboxReadable paths may be read by opaque-origin previews, whose requests are always
 // cross-site: bundled libraries, media, and a multi-file artifact's pages and files.
 func sandboxReadable(p string) bool {

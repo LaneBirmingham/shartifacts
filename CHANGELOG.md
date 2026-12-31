@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Agents get an artifact's link ready to copy** ([docs/agents.md](docs/agents.md)). `create_artifact`, `update_artifact`, `get_artifact`, `list_artifacts` and `search_artifacts` return `url`, the full link on `SHARTIFACTS_PUBLIC_ORIGIN` when it is set, in code mode and tools mode. Agents had only the ID and built the link themselves, which some clients rewrote into search redirects that did not open.
+
 ## 2026.12.31
 
 ### Fixed

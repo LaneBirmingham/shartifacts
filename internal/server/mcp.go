@@ -280,7 +280,7 @@ Apps are full-stack micro frontends shown as tabs on the home page: a React/Type
 
 Ports: ports is the network's port registry, a ledger of which ports services use on each machine here. Before you publish a port anywhere on the network (a Docker container, a dev server, anything that listens), list the host's claims (reuse a host name from hosts) and claim the port, or claim without port to get the lowest free one at or above from; release it when you remove the service. It knows only what was claimed, so check the machine too when you can. App backends never need one: they listen on $PORT.
 
-Before updating, get_artifact for the latest base_version. For small changes send edits (old_str/new_str copied exactly from the latest source) instead of resending content. Give people links on ` + links + `, e.g. ` + links + `/a/{id}, even if you connected through another address; the upload URL below is for your shell, not for people.
+Before updating, get_artifact for the latest base_version. For small changes send edits (old_str/new_str copied exactly from the latest source) instead of resending content. Give people links on ` + links + `, e.g. ` + links + `/a/{id}, even if you connected through another address. Artifact operations return that link as url: copy it verbatim rather than building one. The upload URL below is for your shell, not for people.
 
 New visual artifacts use the get_design_system default. Explicit user design instructions always override it. Preserve an existing artifact's design when editing; never restyle supplied source or plain code/data/diagrams.
 ` + claudeNote + uploadLines
@@ -301,7 +301,7 @@ Archive with update_artifact archived:true (ids for many); empty the archive wit
 Before publishing a port on a machine here (Docker, a dev server), list and claim it with ports.
 Upload files with the curl command from list_media. Do not manually transcribe base64.
 To share a zip or other file: upload it with ?name=, then create_artifact kind file with its /media/ URL as content; share:true returns a public link.
-Give people links on ` + links + `, e.g. ` + links + `/a/{id}; the upload URL is for your shell.
+Give people links on ` + links + `, e.g. ` + links + `/a/{id}: copy the url that artifact operations return, verbatim. The upload URL is for your shell.
 Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, ports).
 ` + uploadLines
 	newServer := func() *mcp.Server {
@@ -320,7 +320,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		Cursor   string `json:"cursor,omitempty" jsonschema:"The next_cursor of the previous page, for the page after it"`
 		Archived string `json:"archived,omitempty" jsonschema:"exclude (default): the library; only: just the archive; include: both"`
 	}
-	addTool(m, &mcp.Tool{Name: "list_artifacts", Description: "List the library, most recently updated first, 50 at a time (id, title, kind, version, updated_at, description, icon, tags, pinned, open_comments). Archived artifacts are left out unless archived is only or include (they carry archived_at). total counts those listed, archived counts the archive when it is left out, and next_cursor fetches the next page. To find something specific, search_artifacts is quicker."}, func(ctx context.Context, req *mcp.CallToolRequest, in ListInput) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "list_artifacts", Description: "List the library, most recently updated first, 50 at a time (id, url, title, kind, version, updated_at, description, icon, tags, pinned, open_comments). Archived artifacts are left out unless archived is only or include (they carry archived_at). total counts those listed, archived counts the archive when it is left out, and next_cursor fetches the next page. To find something specific, search_artifacts is quicker."}, func(ctx context.Context, req *mcp.CallToolRequest, in ListInput) (*mcp.CallToolResult, any, error) {
 		filter, err := store.ParseArchiveFilter(in.Archived)
 		if err != nil {
 			return nil, nil, err
@@ -330,7 +330,15 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		if err != nil {
 			return nil, nil, err
 		}
-		out := map[string]any{"artifacts": page, "total": len(all)}
+		type listed struct {
+			store.Summary
+			URL string `json:"url"`
+		}
+		artifacts := make([]listed, len(page))
+		for i, a := range page {
+			artifacts[i] = listed{a, artifactURL(links, a.ID)}
+		}
+		out := map[string]any{"artifacts": artifacts, "total": len(all)}
 		if filter == store.ExcludeArchived {
 			out["archived"] = len(s.Store.List(store.OnlyArchived))
 		}
@@ -345,7 +353,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		Limit    int    `json:"limit,omitempty"`
 		Archived string `json:"archived,omitempty" jsonschema:"exclude (default): the library; only: just the archive (as is:archived); include: both"`
 	}
-	addTool(m, &mcp.Tool{Name: "search_artifacts", Description: "Find artifacts by what they contain or are about, ranked, with a matching excerpt for each and a corrected query when words were misspelt. Use it before list_artifacts when looking for something specific."}, func(ctx context.Context, req *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "search_artifacts", Description: "Find artifacts by what they contain or are about, ranked, each with its url and a matching excerpt, plus a corrected query when words were misspelt. Use it before list_artifacts when looking for something specific."}, func(ctx context.Context, req *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
 		limit := in.Limit
 		if limit <= 0 {
 			limit = 10
@@ -360,6 +368,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		res := s.runSearch(in.Query, filters, in.Sort, min(limit, 50))
 		type result struct {
 			ID          string   `json:"id"`
+			URL         string   `json:"url"`
 			Title       string   `json:"title"`
 			Kind        string   `json:"kind"`
 			Version     int      `json:"version"`
@@ -380,7 +389,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 			if !r.ArchivedAt.IsZero() {
 				archived = r.ArchivedAt.Format("2006-01-02")
 			}
-			out = append(out, result{r.Summary.ID, r.Title, r.Kind, r.Version, r.UpdatedAt.Format("2006-01-02"), r.Description, r.Summary.Tags, r.Matched, excerpt.String(), archived})
+			out = append(out, result{r.Summary.ID, artifactURL(links, r.Summary.ID), r.Title, r.Kind, r.Version, r.UpdatedAt.Format("2006-01-02"), r.Description, r.Summary.Tags, r.Matched, excerpt.String(), archived})
 		}
 		body := map[string]any{"results": out, "total": res.Total}
 		if res.Suggestion != "" {
@@ -396,7 +405,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 	// saved acknowledges a write without echoing source the caller just sent.
 	saved := func(a store.Artifact) map[string]any {
 		r := a.Revisions[len(a.Revisions)-1]
-		out := map[string]any{"id": a.ID, "version": r.Version, "title": r.Title, "kind": r.Kind}
+		out := map[string]any{"id": a.ID, "url": artifactURL(links, a.ID), "version": r.Version, "title": r.Title, "kind": r.Kind}
 		if problems := checkArtifact(r.Kind, r.Content, r.Files); len(problems) > 0 {
 			out["warnings"] = problems
 		}
@@ -407,7 +416,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		}
 		return out
 	}
-	addTool(m, &mcp.Tool{Name: "get_artifact", Description: "Read an artifact. Returns the latest revision; version for one revision; history:true for all. runtime_errors lists errors browsers hit in that version."}, func(ctx context.Context, req *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "get_artifact", Description: "Read an artifact. Returns its url (the link to give people) and the latest revision; version for one revision; history:true for all. runtime_errors lists errors browsers hit in that version."}, func(ctx context.Context, req *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, any, error) {
 		a, e := s.Store.Get(in.ID)
 		if e != nil {
 			return nil, nil, e
@@ -424,9 +433,11 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 			a.Revisions = a.Revisions[len(a.Revisions)-1:]
 		}
 		return nil, struct {
+			// First, so that it is not lost below a long source.
+			URL string `json:"url"`
 			store.Artifact
 			RuntimeErrors []RuntimeError `json:"runtime_errors,omitempty"`
-		}{a, s.errors.forVersion(a.ID, version)}, nil
+		}{artifactURL(links, a.ID), a, s.errors.forVersion(a.ID, version)}, nil
 	})
 	type CreateInput struct {
 		Title       string   `json:"title"`
@@ -441,7 +452,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		Note         string            `json:"note,omitempty"`
 		Share        bool              `json:"share,omitempty" jsonschema:"Also make a public read-only link (needs a share origin); only when the person wants one for people outside the network. Returns share_url, and download_url for a file"`
 	}
-	addTool(m, &mcp.Tool{Name: "create_artifact", Description: "Create an artifact (title, kind, content, optional description, tags, files and note). For kind file, content is the /media/ URL of an uploaded file. Returns id, version, title, kind, and warnings for problems the preview will hit."}, func(ctx context.Context, req *mcp.CallToolRequest, in CreateInput) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "create_artifact", Description: "Create an artifact (title, kind, content, optional description, tags, files and note). For kind file, content is the /media/ URL of an uploaded file. Returns id, url (the link to give people, copied verbatim), version, title, kind, and warnings for problems the preview will hit."}, func(ctx context.Context, req *mcp.CallToolRequest, in CreateInput) (*mcp.CallToolResult, any, error) {
 		files := map[string]*string{}
 		for p, body := range in.Files {
 			files[p] = &body
@@ -473,7 +484,7 @@ Full guide: ` + guideAt + ` (libraries, capabilities, comments, media, apps, por
 		BaseVersion  int                `json:"base_version,omitempty" jsonschema:"Latest version from get_artifact; needed for every change but archived"`
 		Share        bool               `json:"share,omitempty" jsonschema:"Also make, or find, its public read-only link that follows new versions (needs a share origin); alone it adds no revision. Only when the person wants one for people outside the network. Returns share_url, and download_url for a file"`
 	}
-	addTool(m, &mcp.Tool{Name: "update_artifact", Description: "Append a revision, or archive or restore without one. Prefer edits for small changes, content for rewrites. Omit a field to keep it. Pass the latest base_version; on conflict re-read. archived:true tidies an artifact (or ids, many at once) into the archive, reversibly; archived:false restores. Returns id, version, title, kind, and any warnings; with ids, done and failed (with why) by id."}, func(ctx context.Context, req *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "update_artifact", Description: "Append a revision, or archive or restore without one. Prefer edits for small changes, content for rewrites. Omit a field to keep it. Pass the latest base_version; on conflict re-read. archived:true tidies an artifact (or ids, many at once) into the archive, reversibly; archived:false restores. Returns id, url (the link to give people, copied verbatim), version, title, kind, and any warnings; with ids, done and failed (with why) by id."}, func(ctx context.Context, req *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, any, error) {
 		// Archiving is not a revision: alone, it neither needs nor checks base_version.
 		revising := in.Title != "" || in.Kind != "" || in.Content != nil || in.Edits != nil || in.Files != nil || in.Description != nil ||
 			in.Icon != nil || in.Tags != nil || in.Capabilities != nil || in.Note != ""

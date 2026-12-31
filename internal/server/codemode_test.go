@@ -193,6 +193,36 @@ func TestCodeModeExecute(t *testing.T) {
 
 // The design system is a tool of its own in code mode, and its description carries the rule,
 // since not every client shows its model the server's instructions.
+func TestCodeModeReturnsArtifactURLs(t *testing.T) {
+	s, h := appServer(t, nil)
+	s.PublicOrigin = "https://shartifacts.example.com"
+	text, _, isErr := runCode(t, h, "execute", `async () => {
+		const made = await shartifacts.create_artifact({title: "Packing list", kind: "markdown", content: "# Socks"});
+		const updated = await shartifacts.update_artifact({id: made.id, base_version: 1, content: "# Socks, hat"});
+		const got = await shartifacts.get_artifact({id: made.id});
+		const listed = (await shartifacts.list_artifacts({})).artifacts[0];
+		const found = (await shartifacts.search_artifacts({query: "socks"})).results[0];
+		return {id: made.id, urls: [made, updated, got, listed, found].map(a => a.url)};
+	}`)
+	var out struct {
+		ID   string   `json:"id"`
+		URLs []string `json:"urls"`
+	}
+	if isErr || json.Unmarshal([]byte(text), &out) != nil || len(out.URLs) != 5 {
+		t.Fatal(text)
+	}
+	for i, url := range out.URLs {
+		if url != "https://shartifacts.example.com/a/"+out.ID {
+			t.Errorf("url %d is %q", i, url)
+		}
+	}
+	for _, tool := range codeCall(t, h, "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)["tools"].([]any) {
+		if tool := tool.(map[string]any); tool["name"] == "execute" && !strings.Contains(tool["description"].(string), "copy it verbatim") {
+			t.Fatal("execute's description should tell the agent to copy url", tool["description"])
+		}
+	}
+}
+
 func TestCodeModeOffersTheDesignSystem(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
