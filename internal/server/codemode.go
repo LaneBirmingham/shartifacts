@@ -93,6 +93,7 @@ func (s *Server) codeServer(m *mcp.Server, ts *toolset, guide string) *mcp.Serve
 		Name: "execute",
 		Description: "Run JavaScript against shartifacts. code is an async arrow function; each operation is a method of the global shartifacts that takes one object and resolves to its JSON result, or throws with the reason: async () => { const a = await shartifacts.get_artifact({id: \"…\"}); return a.revisions[0].version }. " +
 			"Chain calls, loop and filter in one run, and return only what you need; console output comes back too. " +
+			"To link a person to an artifact, return the url that create_artifact, update_artifact, get_artifact, list_artifacts and search_artifacts give and copy it verbatim; never build the link yourself. " +
 			"Operations: " + strings.Join(names, ", ") + ". search has each one's inputs. " +
 			fmt.Sprintf("The sandbox has no network, files or Node APIs (setTimeout, atob and btoa work) and %s of JavaScript time and %d MiB per run; waiting on operations is free. ", lim.CPU, lim.Memory>>20) +
 			"A confirmation token (delete_artifact, manage_app delete) cannot be used in the run that got it, nor can a run delete what it archived: return it, ask the person, then confirm in another execute.",
