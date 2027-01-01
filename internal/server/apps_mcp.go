@@ -139,14 +139,15 @@ public/                 served at the root, like Vite's public folder
 server/main.go          Go backend, with go.mod and go.sum at the root
 server/Cargo.toml       or a Rust backend: its crate (server/src/main.rs, server/Cargo.lock)
                         Backend files are never served: server/, vendor/, target/, .cargo/, go.mod, go.sum, *.go, *.rs, Cargo.*, shartifacts.json
-shartifacts.json        optional: {"frontend": {"root": "dist", "spa": true}, "backend": {"go": "./server" | "rust": "./server", "bin": "NAME" | "binary": "server/app", "network": false}}
+shartifacts.json        optional: {"frontend": {"root": "dist", "spa": true, "external": {"script": ["https://maps.example.com"]}}, "backend": {"go": "./server" | "rust": "./server", "bin": "NAME" | "binary": "server/app", "network": false}}
 A backend-only app (no index.html) is fine; so is a frontend-only one.
 
 FRONTEND RULES (pages run sandboxed: on the network with an opaque origin, like artifacts)
 - Use relative URLs (fetch("api/notes"), <script src="app.js">, url(img/x.png) in CSS). They work at every URL the app is served from: {BASE}/run/ID/live/, version previews {BASE}/run/ID/N/ and share links. Absolute paths (/api/x, /assets/x.js) break. shartifacts adds the page's session to fetch, XHR, EventSource and WebSocket requests under the app's base automatically.
 - Route with hashes (#/settings): the sandbox refuses history.pushState to other paths. Unknown extensionless paths still serve index.html.
 {STORAGE}
-- No external URLs from pages (CDN scripts, fonts, APIs): call outside services from the backend. Media library URLs (/media/...) work on the network.
+- Pages load nothing from outside (CDN scripts, fonts, APIs) by default: call outside services from the backend. Media library URLs (/media/...) work on the network.
+- When a page itself must load from outside (a maps SDK, an embedded player), name the sites in shartifacts.json: "frontend": {"external": {"script": [...], "style": [...], "font": [...], "img": [...], "connect": [...], "frame": [...]}}, each list only what it needs. Entries are https origins: https://maps.example.com, or https://*.example.com for a domain's subdomains (not the domain itself); no paths, ports or other schemes, 32 in all. connect is fetch, XHR and EventSource, not WebSockets. Naming script sites also allows blob: scripts, and connect sites data: and blob: requests. The list belongs to the version, and people see it in the app's Settings. A site named under script runs as the page: it can read everything there, the page's URL (a public link's token included, which the Google Maps JavaScript API reports to Google) and the visitor's session with the backend, so name only ones you trust. These pages send outside sites their origin as Referer, never the path (shartifacts sets the referrer policy: do not set another), and only on the app's own hostname: a page in a hub tab, under /run/, or at a public link without a hostname of its own has an opaque origin, and sends no Referer and Origin: null. An API key restricted to websites therefore needs the app opened on its own hostname.
 - window.shartifacts = {app, name, version, live, base, api, public, readOnly, user}.
 - Installing: people can install any app on a phone as an app of its own, from its hub tab. Its launcher icon is icon.png at the web root (public/icon.png; a square PNG, 192-2048px), plus icon-maskable.png with the picture inside the middle 80%; without one, a tile of the app's emoji. Lay the page out for a phone-sized window with no browser toolbar.
 - Smooth on 120 Hz screens: give every element that scrolls (overflow auto or scroll) an opaque background, the colour behind it; one the browser can see through is re-rastered on each frame it scrolls where text is drawn for LCD screens (Chrome on Windows and Linux). Leave motion to the browser: scrolling, CSS scroll-snap for swiped screens, position: sticky, and CSS transitions, animations and scroll-driven animations (animation-timeline) of transform and opacity keep the screen's rate. Script doesn't: Chrome on Android runs requestAnimationFrame, scroll events and the rest of a page's script at 60 Hz on a 120 Hz screen once the finger lifts (a fling included), and in a hub tab Safari halves requestAnimationFrame until the person taps the app, so anything a script moves during a scroll (a progress bar fed by scroll events, a pinned header) lags it. Keep scroll listeners passive and off state that re-renders on every event.
@@ -199,7 +200,7 @@ func (s *Server) addAppTools(m *toolset, base, links string) {
 		Tail    int      `json:"tail,omitempty" jsonschema:"With logs: most recent lines (default 200)"`
 		All     bool     `json:"all_versions,omitempty" jsonschema:"List every version; by default the newest 10, plus the live one and versions links pin"`
 	}
-	addTool(m, &mcp.Tool{Name: "get_app", Description: "Read apps (full-stack micro frontends: React/TypeScript frontend, Go, Rust or prebuilt binary backend). guide:true returns how to build one for this server. No id lists apps and the runtime. With an id: the newest versions (status, notes, errors), live version, how far back rollback reaches, URLs, env names and share links; optionally a version's files, file contents and logs. latest is the base_version deploy_app needs."}, func(ctx context.Context, req *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, any, error) {
+	addTool(m, &mcp.Tool{Name: "get_app", Description: "Read apps (full-stack micro frontends: React/TypeScript frontend, Go, Rust or prebuilt binary backend). guide:true returns how to build one for this server. No id lists apps and the runtime. With an id: the newest versions (status, notes, errors, the outside sites their pages load from), live version, how far back rollback reaches, URLs, env names and share links; optionally a version's files, file contents and logs. latest is the base_version deploy_app needs."}, func(ctx context.Context, req *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, any, error) {
 		if in.ID == "" {
 			if in.Guide {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s.appGuide(ctx, base)}}}, nil, nil
@@ -486,6 +487,9 @@ func (s *Server) deployResult(a store.App, d store.Deployment, base string) map[
 		"hub_url": base + "/apps/" + a.ID, "preview_url": appURL(base, a.ID, d.Version, false)}
 	if d.Backend != "" {
 		out["backend"] = d.Backend
+	}
+	if d.External != nil {
+		out["external"] = d.External
 	}
 	if a.Live > 0 {
 		out["live_url"] = appURL(base, a.ID, a.Live, true)

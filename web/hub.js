@@ -795,6 +795,8 @@ function renderVersions(view, body) {
     if (dep.note) card.append(node("p", "version-note", dep.note));
     const parts = [timeAgo(dep.created_at), `${dep.files} files`, dep.backend ? backendLabel[dep.backend] : dep.frontend ? "frontend only" : ""];
     if (dep.network) parts.push("network on");
+    const outside = outsideSites(dep).length;
+    if (outside) parts.push(`loads from ${outside} outside ${outside === 1 ? "site" : "sites"}`);
     card.append(node("div", "version-meta", parts.filter(Boolean).join(" · ")));
     for (const w of dep.warnings || []) card.append(node("p", "version-warn", w));
     if (dep.error) card.append(node("pre", "version-error", dep.error));
@@ -906,6 +908,20 @@ async function loadLogs(view) {
   if (stick) body.scrollTop = body.scrollHeight;
 }
 
+// What a version's pages may load from outside, from its shartifacts.json (frontend.external):
+// each site once, with what it may supply.
+const externalKinds = { script: "scripts", style: "styles", font: "fonts", img: "images", connect: "requests", frame: "frames" };
+function outsideSites(dep) {
+  const sites = new Map();
+  for (const [kind, label] of Object.entries(externalKinds)) {
+    for (const site of dep?.external?.[kind] || []) {
+      if (!sites.has(site)) sites.set(site, new Set());
+      sites.get(site).add(label);
+    }
+  }
+  return [...sites].map(([site, kinds]) => ({ site, kinds: [...kinds] }));
+}
+
 function renderSettings(view, body) {
   delete body.dataset.logs;
   const d = view.detail;
@@ -986,6 +1002,17 @@ function renderSettings(view, body) {
     setEnv(view, { [k.value.trim()]: v.value });
   };
   body.append(list, envForm);
+
+  // Only for an app that names some: the rule for every other app is that pages load nothing
+  // from outside.
+  const outside = outsideSites(d.deployments.find((dep) => dep.version === d.live));
+  if (outside.length) {
+    body.append(node("h4", "", "Outside sites"));
+    body.append(node("p", "fineprint", "The live version's pages load from these sites, which learn who visits. A site that supplies scripts can do anything the page can."));
+    const sites = node("dl", "kv outside-sites");
+    for (const { site, kinds } of outside) sites.append(node("dt", "", site.replace("https://", "")), node("dd", "", kinds.join(", ")));
+    body.append(sites);
+  }
 
   body.append(node("h4", "", "Storage"));
   const usage = node("p", "fineprint", "Measuring…");

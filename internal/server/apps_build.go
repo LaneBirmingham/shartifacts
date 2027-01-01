@@ -32,6 +32,8 @@ type appManifest struct {
 		Root string `json:"root,omitempty"`
 		// SPA serves index.html for unknown paths without an extension (default true).
 		SPA *bool `json:"spa,omitempty"`
+		// External names the outside sites pages may load from (apps_external.go).
+		External *store.ExternalSites `json:"external,omitempty"`
 	} `json:"frontend"`
 	Backend struct {
 		// Go is the package to build ("./server" by default when server/ holds Go files).
@@ -72,7 +74,7 @@ func readManifest(src string) (appManifest, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if err = d.Decode(&m); err != nil {
-		return m, fmt.Errorf("%s: %v (fields: frontend.root, frontend.spa, backend.go, backend.rust, backend.bin, backend.binary, backend.network)", manifestName, err)
+		return m, fmt.Errorf("%s: %v (fields: frontend.root, frontend.spa, frontend.external with lists script, style, font, img, connect and frame, backend.go, backend.rust, backend.bin, backend.binary, backend.network)", manifestName, err)
 	}
 	if m.Frontend.Root != "" {
 		root := strings.Trim(path.Clean(m.Frontend.Root), "/")
@@ -83,6 +85,9 @@ func readManifest(src string) (appManifest, error) {
 			return m, fmt.Errorf("%s: frontend.root must be a directory inside the app, like dist", manifestName)
 		}
 		m.Frontend.Root = root
+	}
+	if m.Frontend.External, err = checkExternal(m.Frontend.External); err != nil {
+		return m, err
 	}
 	if set := len(slices.DeleteFunc([]string{m.Backend.Go, m.Backend.Rust, m.Backend.Binary}, func(s string) bool { return s == "" })); set > 1 {
 		return m, fmt.Errorf("%s: set one of backend.go, backend.rust and backend.binary", manifestName)
@@ -129,7 +134,7 @@ func serverOnly(p string, site appSite) bool {
 // runtime, then starts the backend once to prove it serves. It returns the deployment as
 // it should be recorded.
 func (s *Server) buildDeployment(ctx context.Context, id string, d store.Deployment) store.Deployment {
-	d.Status, d.Warnings, d.Error, d.Log = store.StatusFailed, nil, "", ""
+	d.Status, d.Warnings, d.Error, d.Log, d.External = store.StatusFailed, nil, "", "", nil
 	src, out := s.Store.AppSourceDir(id, d.Version), s.Store.AppBuildDir(id, d.Version)
 	var log strings.Builder
 	fail := func(msg string) store.Deployment {
@@ -144,6 +149,9 @@ func (s *Server) buildDeployment(ctx context.Context, id string, d store.Deploym
 	m, err := readManifest(src)
 	if err != nil {
 		return fail(err.Error())
+	}
+	if own := s.ownSite(m.Frontend.External); own != "" {
+		return fail(fmt.Sprintf("%s: frontend.external: %q is or covers a hostname of this server; name only outside sites. The app's own files, backend, /vendor/ and /media/ need no entry", manifestName, own))
 	}
 	site := appSite{Root: m.Frontend.Root, SPA: m.Frontend.SPA == nil || *m.Frontend.SPA, Binary: m.Backend.Binary, Backend: m.Backend.Go + m.Backend.Rust}
 	rootDir := filepath.Join(src, filepath.FromSlash(site.Root))
@@ -180,6 +188,9 @@ func (s *Server) buildDeployment(ctx context.Context, id string, d store.Deploym
 		return fail(err.Error())
 	}
 	d.Frontend, d.Network = site.Frontend, m.Backend.Network && req.Kind != ""
+	if site.Frontend {
+		d.External = m.Frontend.External
+	}
 
 	// Build frontend and backend concurrently when both are present: they write to disjoint
 	// paths under out/ (out/public vs out/server).

@@ -515,6 +515,15 @@ func (s *Server) writeAppPage(w http.ResponseWriter, r *http.Request, c appCtx, 
 	if baseTag.Match(page) {
 		inject = ""
 	}
+	external := c.deployment().External
+	if external != nil {
+		// Outside services check which website is asking (Google's browser keys do), so the
+		// page names its origin to them. Never more than that, to anyone: a public link's path
+		// holds its token. A page in the opaque-origin sandbox sends no Referer either way.
+		// This overrides the no-referrer header (guard) from inside the page, because reverse
+		// proxies often add a Referrer-Policy of their own, and the last header wins.
+		inject += `<meta name="referrer" content="strict-origin">`
+	}
 	if c.private {
 		// At the root of an origin of its own the app installs as itself (apps_private.go).
 		// A browser fetches a manifest without cookies unless the link asks for them, and
@@ -540,8 +549,9 @@ func (s *Server) writeAppPage(w http.ResponseWriter, r *http.Request, c appCtx, 
 	if c.own {
 		sandbox += " allow-same-origin"
 	}
-	csp := fmt.Sprintf("default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' %[1]s/vendor/ %[2]s; style-src 'unsafe-inline' %[1]s/vendor/ %[2]s; img-src data: blob: %[2]s%[4]s; media-src data: blob: %[2]s%[4]s; font-src data: %[1]s/vendor/fonts/ %[2]s; connect-src %[2]s %[3]s%[5]s; worker-src blob: %[2]s; manifest-src %[2]s; frame-src 'none'; object-src 'none'; base-uri %[2]s; form-action %[2]s; frame-ancestors 'self'; sandbox %[6]s",
-		origin, root, ws, media, c.base, sandbox)
+	ext := cspFor(external)
+	csp := fmt.Sprintf("default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' %[1]s/vendor/ %[2]s%[7]s; style-src 'unsafe-inline' %[1]s/vendor/ %[2]s%[8]s; img-src data: blob: %[2]s%[4]s%[9]s; media-src data: blob: %[2]s%[4]s; font-src data: %[1]s/vendor/fonts/ %[2]s%[10]s; connect-src %[2]s %[3]s%[5]s%[11]s; worker-src blob: %[2]s; manifest-src %[2]s; frame-src %[12]s; object-src 'none'; base-uri %[2]s; form-action %[2]s; frame-ancestors 'self'; sandbox %[6]s",
+		origin, root, ws, media, c.base, sandbox, ext.script, ext.style, ext.img, ext.font, ext.connect, ext.frame)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("Cache-Control", "no-store")
