@@ -111,13 +111,26 @@ type Deployment struct {
 	Frontend bool   `json:"frontend"`
 	Backend  string `json:"backend,omitempty"`
 	// Network is whether the backend may open outbound connections.
-	Network  bool     `json:"network,omitempty"`
-	Warnings []string `json:"warnings,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Network bool `json:"network,omitempty"`
+	// External names the outside sites the version's pages may load from.
+	External *ExternalSites `json:"external,omitempty"`
+	Warnings []string       `json:"warnings,omitempty"`
+	Error    string         `json:"error,omitempty"`
 	// Log is the build's output, truncated.
 	Log string `json:"log,omitempty"`
 	// Pruned versions no longer keep their files.
 	Pruned bool `json:"pruned,omitempty"`
+}
+
+// ExternalSites are https origins, by what an app's pages may load from each: an exact host,
+// or *. and a domain for its subdomains. The server checks them before a version is recorded.
+type ExternalSites struct {
+	Script  []string `json:"script,omitempty"`
+	Style   []string `json:"style,omitempty"`
+	Font    []string `json:"font,omitempty"`
+	Img     []string `json:"img,omitempty"`
+	Connect []string `json:"connect,omitempty"`
+	Frame   []string `json:"frame,omitempty"`
 }
 
 // An AppShare is a public link to an app on the share origin. Version 0 follows whichever
@@ -709,6 +722,7 @@ func (s *Store) finishDeployment(id string, result Deployment, promote bool) (Ap
 	d := &a.Deployments[result.Version-1]
 	d.Status, d.FinishedAt = result.Status, &now
 	d.Frontend, d.Backend, d.Network = result.Frontend, result.Backend, result.Network
+	d.External = result.External
 	d.Warnings, d.Error = result.Warnings, result.Error
 	if len(result.Log) > 64<<10 {
 		result.Log = "…" + result.Log[len(result.Log)-64<<10:]

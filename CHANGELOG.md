@@ -4,6 +4,7 @@
 
 ### Added
 
+- **An app can name the outside sites its pages load from** ([docs/apps.md](docs/apps.md#outside-sites), [docs/security.md](docs/security.md#sandboxing-what-runs)). `"frontend": {"external": {…}}` in `shartifacts.json` lists `https` origins under `script`, `style`, `font`, `img`, `connect` and `frame`, so a page can use a maps SDK or embed a player. The list belongs to the version, so a rollback takes it back too, and the app's **Settings** and `get_app` show it. Such pages send outside sites their origin as `Referer`, never the path, for API keys restricted to websites. An app that names nothing is served exactly as before.
 - **Agents get an artifact's link ready to copy** ([docs/agents.md](docs/agents.md)). `create_artifact`, `update_artifact`, `get_artifact`, `list_artifacts` and `search_artifacts` return `url`, the full link on `SHARTIFACTS_PUBLIC_ORIGIN` when it is set, in code mode and tools mode. Agents had only the ID and built the link themselves, which some clients rewrote into search redirects that did not open.
 
 ## 2026.12.31

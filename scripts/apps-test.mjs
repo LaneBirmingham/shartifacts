@@ -210,11 +210,11 @@ try {
   const panel = page.locator(`#panel-${id}`);
   // Retried: the menu opens over the app, and a click right after can still land on the frame
   // under it.
-  const fromMenu = (name) =>
+  const fromMenu = (name, inPanel = panel) =>
     expect(async () => {
-      if (await panel.locator(".menu").isHidden()) await panel.getByRole("button", { name: "More" }).click();
-      await panel.locator(".menu").getByRole("button", { name }).click({ timeout: 2000 });
-      await expect(panel.locator(".menu")).toBeHidden({ timeout: 500 });
+      if (await inPanel.locator(".menu").isHidden()) await inPanel.getByRole("button", { name: "More" }).click();
+      await inPanel.locator(".menu").getByRole("button", { name }).click({ timeout: 2000 });
+      await expect(inPanel.locator(".menu")).toBeHidden({ timeout: 500 });
     }).toPass({ timeout: 15000 });
   await fromMenu("Versions");
   await expect(panel.locator(".version.is-live")).toContainText("v2");
@@ -304,6 +304,40 @@ try {
   await visitor.goto(otherLink.url);
   await expect(visitor.getByRole("heading", { name: "Other app" })).toBeVisible();
   assert.deepEqual(await visitor.evaluate(() => [localStorage.getItem("seen"), document.cookie]), [null, ""]);
+
+  // An app that names an outside site loads from it, telling it the page's origin and never
+  // the link's path; a site it does not name stays blocked. The sites are answered here.
+  const mapPage = `<!doctype html><html><head><title>Map</title><script>window.blocked=[];addEventListener("securitypolicyviolation",(e)=>blocked.push(e.blockedURI))</script></head><body><h1>Map app</h1><script src="https://sdk.maps.example/sdk.js"></script><script src="https://other.example/x.js"></script></body></html>`;
+  const sites = { frontend: { external: { script: ["https://*.maps.example"], connect: ["https://sdk.maps.example"] } } };
+  const map = await tool("deploy_app", { name: "Map", files: { "index.html": mapPage, "shartifacts.json": JSON.stringify(sites) } });
+  assert.equal(map.status, "ready", JSON.stringify(map));
+  assert.deepEqual(map.external, sites.frontend.external);
+  const mapLink = (await tool("manage_app", { id: map.id, op: "share", version: 0 })).url;
+  const referers = {};
+  const answer = async (route) => {
+    const url = new URL(route.request().url());
+    (referers[url.host] ??= []).push((await route.request().allHeaders()).referer);
+    await route.fulfill({ contentType: "text/javascript", headers: { "Access-Control-Allow-Origin": "*" }, body: "window.sdk = true" });
+  };
+  for (const p of [page, visitor]) await p.route(/^https:\/\/[a-z.]+\.example\//, answer);
+  const loaded = { sdk: true, blocked: ["https://other.example/x.js"], local: "made here" };
+  const state = (target) => target.locator("body").evaluate(async () => ({ sdk: window.sdk, blocked: window.blocked, local: await (await fetch("data:text/plain,made here")).text() }));
+  await visitor.goto(mapLink);
+  await expect(visitor.getByRole("heading", { name: "Map app" })).toBeVisible();
+  assert.deepEqual(await state(visitor), loaded);
+  assert.deepEqual(referers, { "sdk.maps.example": [new URL(mapLink).origin + "/"] });
+  // In the hub the page's origin is opaque, so the browser names nobody. Settings list the site.
+  await page.goto(`${base}/apps/${map.id}`);
+  const mapFrame = page.frameLocator(`#panel-${map.id} iframe`);
+  await expect(mapFrame.getByRole("heading", { name: "Map app" })).toBeVisible();
+  assert.deepEqual(await state(mapFrame), loaded);
+  assert.deepEqual(referers["sdk.maps.example"].slice(1), [undefined]);
+  const mapPanel = page.locator(`#panel-${map.id}`);
+  await fromMenu("Settings", mapPanel);
+  await expect(mapPanel.locator(".outside-sites dt")).toHaveText(["*.maps.example", "sdk.maps.example"]);
+  await expect(mapPanel.locator(".outside-sites dd")).toHaveText(["scripts", "requests"]);
+  await page.screenshot({ path: "test-results/apps-outside-sites.png" });
+
   // The share hostname serves nothing else.
   assert.equal((await fetch(shareOrigin + "/api/apps")).status, 404);
   assert.equal((await fetch(shareOrigin + `/run/${id}/live/`)).status, 404);
@@ -375,7 +409,7 @@ try {
   assert.equal((await fetch(`${base}/run/${id}/live/`)).status, 404);
 
   assert.deepEqual(errors, [], "browser errors");
-  console.log("PASS: apps hub — MCP get_app (guide, list, files, logs) / deploy_app (create, edit) / manage_app (call, share, delete), launcher, tabs (open, restore, switch, close), focus (same frame, Escape twice, Exit, Back, ?focus), sandboxed frontend calling its Go backend (fetch and plain forms), rollback, live-deploy notice, logs drawer, secrets, public links (full and read-only) on the app's own hostname with persistent localStorage, cookies and IndexedDB kept apart from other apps, localStorage kept by the hub, mobile layouts, artifacts workspace at /artifacts, and sign-in (app sessions only for signed-in frames, backends closed to everyone else, agent tokens, public links unaffected).");
+  console.log("PASS: apps hub — MCP get_app (guide, list, files, logs) / deploy_app (create, edit) / manage_app (call, share, delete), launcher, tabs (open, restore, switch, close), focus (same frame, Escape twice, Exit, Back, ?focus), sandboxed frontend calling its Go backend (fetch and plain forms), rollback, live-deploy notice, logs drawer, outside sites an app names (and only those, told the origin alone), secrets, public links (full and read-only) on the app's own hostname with persistent localStorage, cookies and IndexedDB kept apart from other apps, localStorage kept by the hub, mobile layouts, artifacts workspace at /artifacts, and sign-in (app sessions only for signed-in frames, backends closed to everyone else, agent tokens, public links unaffected).");
 } finally {
   if (client) await client.close();
   if (browser) await browser.close();

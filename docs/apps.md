@@ -18,7 +18,7 @@ An open app's toolbar has the version shown, **Focus** and **Share**, and **⋯*
 
 **Backend contract.** Listen on `127.0.0.1:$PORT`. Requests arrive with the app's base stripped: a page's `fetch("api/notes")` reaches the backend as `/api/notes`. Environment: `PORT`, `HOST`, `DATA_DIR`, `APP_ID`, `APP_VERSION`, `DATA_QUOTA` (bytes, when the operator sets a quota), plus the app's own variables and secrets (set in the tab's settings or with `manage_app` op `update`; values are never shown again). Headers: `X-Shartifacts-User` (`{"id","name"}` of the person on your network, absent for public visitors), `X-Shartifacts-Access` (`lan`, `public` or `public-read-only`), `X-Shartifacts-Version`, `X-Forwarded-Prefix`; clients cannot forge them. WebSockets and server-sent events pass through. Several versions may run at once against the same `DATA_DIR`, so read data per request and lock writes.
 
-**Frontend rules.** Pages run in the same opaque-origin sandbox as artifacts. Use relative URLs (the app is served at `/run/{id}/live/`, at `/run/{id}/{n}/` for a version and at `/p/{token}/` for a public link); shartifacts injects a small runtime that adds the page's session to `fetch`, XHR, `EventSource` and `WebSocket` calls under the app's base, so there is nothing to configure. Route with hashes (the sandbox refuses `history.pushState` to other paths; unknown extensionless paths still serve `index.html`). There are no cookies, `localStorage` lasts only for the page, and pages load nothing from outside: call external services from the backend. `window.shartifacts` describes the app, version and viewer.
+**Frontend rules.** Pages run in the same opaque-origin sandbox as artifacts. Use relative URLs (the app is served at `/run/{id}/live/`, at `/run/{id}/{n}/` for a version and at `/p/{token}/` for a public link); shartifacts injects a small runtime that adds the page's session to `fetch`, XHR, `EventSource` and `WebSocket` calls under the app's base, so there is nothing to configure. Route with hashes (the sandbox refuses `history.pushState` to other paths; unknown extensionless paths still serve `index.html`). There are no cookies, `localStorage` lasts only for the page, and pages load nothing from outside unless the app [names the sites](#outside-sites): call external services from the backend. `window.shartifacts` describes the app, version and viewer.
 
 **Layout:**
 
@@ -30,7 +30,7 @@ server/main.go        Go backend, with go.mod and go.sum at the root
 server/Cargo.toml     or a Rust backend: its crate, with src/main.rs and Cargo.lock
                       backend files are never served: server/, vendor/, target/, .cargo/,
                       go.mod, go.sum, *.go, *.rs, Cargo.*, rust-toolchain*
-shartifacts.json      optional: {"frontend": {"root": "dist", "spa": true},
+shartifacts.json      optional: {"frontend": {"root": "dist", "spa": true, "external": {…}},
                                  "backend": {"go": "./server" | "rust": "./server", "bin": "NAME"
                                              | "binary": "server/app", "network": false}}
 ```
@@ -99,6 +99,28 @@ SHARTIFACTS_PRIVATE_APP_ORIGIN=https://*.apps.example.com
 It must be a wildcard of its own: shartifacts refuses one that equals `SHARTIFACTS_APP_ORIGIN` or covers the workspace or share hostname.
 
 **Browser storage.** App pages run with an opaque origin, so the browser gives them no storage of their own. In a hub tab, the hub keeps each app's `localStorage` for it, per app and per browser (in the hub's IndexedDB), and `sessionStorage` while the tab stays open. A page opened on its own keeps both only until it reloads. Cookies never pass to or from a backend except on an app's own origin, public or [private](#a-private-address-for-each-app), where pages keep real storage too.
+
+## Outside sites
+
+App pages load nothing from outside by default. When a page itself must (a maps SDK, an embedded player, a font service), the app names the sites in `shartifacts.json`, by what it loads from each:
+
+```json
+{"frontend": {"external": {
+  "script":  ["https://maps.example.com"],
+  "style":   ["https://fonts.example.com"],
+  "font":    ["https://fonts.example.com"],
+  "img":     ["https://*.example.com"],
+  "connect": ["https://*.example.com"],
+  "frame":   ["https://player.example.com"]
+}}}
+```
+
+- **Entries** are `https://` origins: an exact hostname, or `*.` before a domain for all its subdomains (not the domain itself). Paths, ports, IP addresses, other schemes, a bare `*` and CSP keywords are refused, and so is a hostname of this server (or a wildcard that covers one). At most 32 entries and 2,000 characters in all. A bad entry fails the deploy with a message that says what is allowed.
+- **What changes.** Each list adds its sites to one directive of the pages' Content-Security-Policy: `script-src`, `style-src`, `font-src`, `img-src`, `connect-src` (fetch, XHR and `EventSource`, not WebSockets) and `frame-src` (otherwise `'none'`). Naming a script site also allows `blob:` scripts, and naming a connect site allows `data:` and `blob:` requests, which SDKs such as the Google Maps JavaScript API need. The rest of the policy and the sandbox stay, and an app that names nothing is served exactly as before.
+- **Versions.** The list belongs to the version, so a rollback also takes back what may be loaded. It applies wherever the version is served: the hub, `/run/…`, private addresses and public links.
+- **Who can see it.** The app's **Settings** list the live version's sites, each card under **Versions** counts its own, and `get_app` returns them as `external`.
+- **Website-restricted API keys.** Pages of such an app send outside sites their origin as `Referer` (a `strict-origin` referrer policy, set in the page so that a reverse proxy's own header does not undo it), never the path. Browsers send it only for a page with an origin of its own: on the app's [private address](#a-private-address-for-each-app) or its [own public hostname](sharing.md#apps-on-hostnames-of-their-own). In a hub tab, under `/run/…` and on a shared share hostname the sandboxed page's origin is opaque, so there is no `Referer`, and `Origin` is `null`. To use a key restricted to your websites, open the app on its own hostname and allow that hostname.
+- **Trust.** A script from a named site runs as the page. See [the security model](security.md#sandboxing-what-runs) before naming one.
 
 ## Rust backends
 
